@@ -20,7 +20,7 @@ Pinned against `pmaports` `v26.12` base commit `c1ee6478d9693db31d447423e9202990
 |---|---|---|
 | `device/community/device-qcom-msm8953` | `16-r4` | USB runtime PM udev rule and `ExecCondition` skip for `msm-modem-uim-selection` and `ModemManager`, gated on `samsung,gta2xlwifi` |
 | `device/community/firmware-qcom-msm8953` | `5-r1` | Adds `gta2xlwifi` Wi-Fi NV firmware |
-| `device/community/linux-postmarketos-qcom-msm8953` | `7.3.0-r26` | Pins `UDPSendToFailed/linux` and enables `QCOM_MPM`, `QCOM_RPM_MASTER_STATS`, `PM_DEBUG` |
+| `device/community/linux-postmarketos-qcom-msm8953` | `7.3.0-r27` | Pins `UDPSendToFailed/linux` and enables `QCOM_MPM`, `QCOM_RPM_MASTER_STATS`, `PM_DEBUG` |
 | `device/community/soc-qcom-msm8953` | `22-r6` | `samsung-gta2xl` UCM2 profile, `GSK_RENDERER=gl`, Firefox and `mpv` Venus defaults, TuneD overrides, opt-in `soc-qcom-msm8953-gnss` |
 | `main/postmarketos-ui-plasma-mobile` | `6-r12` | `ConditionEnvironment=DISPLAY` drop-ins for `gmenudbusmenuproxy` and `xembedsniproxy` |
 | `temp/ffmpeg` | `9.1-r3` | `v4l2-drmprime` export, unset-timebase fallback, aligned-height encoder row copy |

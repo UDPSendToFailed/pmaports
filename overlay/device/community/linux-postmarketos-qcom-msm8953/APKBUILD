@@ -3,7 +3,7 @@ maintainer="Barnabas Czeman <barnabas.czeman@postmarketos.org>"
 _flavor="postmarketos-qcom-msm8953"
 pkgname=linux-$_flavor
 pkgver=7.3.0
-pkgrel=26
+pkgrel=27
 pkgdesc="Close to mainline linux kernel for Qualcomm Snapdragon MSM8953"
 arch="aarch64"
 _carch="arm64"
@@ -29,7 +29,7 @@ makedepends="
 	python3
 "
 
-_commit="b2bad95dcca0088f0497f332fc58fbb95bb3f1c2"
+_commit="1215d25aebdee83d334d67ca1abc69fd5eecb084"
 
 source="
 	$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
@@ -67,6 +67,6 @@ package() {
 		"$pkgdir/usr/share/kernel/$_flavor/kernel.release"
 }
 sha512sums="
-0423bdf11306af1a799b3724061fc2f7b39fdd68d9eafe081d211e439e40fd62886f8af1f018efcbad576bee770e633a79b16d0eed76a86eb65e6af77e47c572  linux-postmarketos-qcom-msm8953-b2bad95dcca0088f0497f332fc58fbb95bb3f1c2.tar.gz
+dfdf31c6feed8a86f7f9157b7aae0c205a283485cf7816ddf9252b7ac7ad7a6b6594e4e1be40c457d03aee6971ff8576f8f6b93603b420ebc42328cd2a6a8827  linux-postmarketos-qcom-msm8953-1215d25aebdee83d334d67ca1abc69fd5eecb084.tar.gz
 a53f1fe4f229e8a49a3ed856618ea1206ef68ddd5d8999ca90e5f207fe077096b196914e909919a2006035304955e746e77c56d05a29fb286d0696970a2561bd  config-postmarketos-qcom-msm8953.aarch64
 "
