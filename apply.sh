@@ -147,7 +147,7 @@ Next steps (first-time setup):
     - Vendor:       qcom
     - Codename:     msm8953
     - UI:           plasma-mobile
-  pmbootstrap build --force \\
+  pmbootstrap build --force --arch=aarch64 \\
     device-qcom-msm8953 \\
     firmware-qcom-msm8953 \\
     linux-postmarketos-qcom-msm8953 \\

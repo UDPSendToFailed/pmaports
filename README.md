@@ -43,7 +43,7 @@ pmbootstrap config aports "$(realpath ./pmaports)"
 pmbootstrap init
 # channel=systemd-v26.12, vendor=qcom, codename=msm8953, ui=plasma-mobile
 
-pmbootstrap build --force \
+pmbootstrap build --force --arch=aarch64 \
   device-qcom-msm8953 \
   firmware-qcom-msm8953 \
   linux-postmarketos-qcom-msm8953 \
@@ -54,12 +54,14 @@ pmbootstrap build --force \
 pmbootstrap install --add=soc-qcom-msm8953-gnss
 ```
 
-Use `./apply.sh --check [pmaports-dir]` for a dry run. `soc-qcom-msm8953-tuned`, `-firefox`, `-mpv`, `-gpu`, and `-ucm` install via `install_if`. `soc-qcom-msm8953-gnss` has no `install_if` so cellular `msm8953` phones stay unaffected.
+Use `./apply.sh --check [pmaports-dir]` for a dry run. `--arch=aarch64` is required on `x86_64` hosts so `plasma-mobile`, `libcamera`, and `postmarketos-ui-plasma-mobile` do not build for `x86_64`. `soc-qcom-msm8953-tuned`, `-gpu`, and `-ucm` install via `install_if` in the default image. `-firefox` and `-mpv` install via `install_if` once `firefox` and `mpv` are added. `soc-qcom-msm8953-gnss` has no `install_if` so cellular `msm8953` phones stay unaffected. After first boot, run `sudo systemctl enable --now qmi-gnss-bridge.service` to enable the GNSS bridge (disabled by default preset).
+
+If `abuild` fails fetching the kernel tarball with `HTTP/1.1 429 Too Many Requests` from `codeload.github.com`, retry later or stage an identical archive into `cache_distfiles/` from a clone of `UDPSendToFailed/linux` using `git archive --format=tar --prefix="linux-<commit>/" <commit> | gzip -n -6` (matches the pinned SHA-512).
 
 ### Flashing (`SM-T590`)
 
 - Bootloader uses Odin / Download mode rather than fastboot.
-- Flash `userdata` (`/dev/block/mmcblk0p47`) from TWRP with `adb push`. Split images larger than 2 GiB into chunks to avoid `adb exec-in` truncation.
+- Flash `userdata` (`/dev/block/mmcblk0p47`) from TWRP with `adb push`. TWRP `/tmp` is ~`1.3 GiB`, so push in `<= 1000 MiB` chunks, `dd` each chunk with `seek=`, delete `/tmp/c.img`, and verify the full-image `sha256sum`.
 - `msm-firmware-loader` extracts `adreno`, `adsp`, `wcnss`, `venus`, and `mpss` blobs from the existing vendor and modem partitions at boot.
 
 ## Hardware Checklist
@@ -87,7 +89,7 @@ Use `./apply.sh --check [pmaports-dir]` for a dry run. `soc-qcom-msm8953-tuned`,
 - [ ] Wall-charger (>500 mA USB-PD 9V) test
 - [ ] 3.5 mm headset microphone test
 - [ ] Bluetooth A2DP audio playback test
-- [ ] Clean `pmbootstrap install --zap` image rebuild on current overlay
+- [x] Clean `pmbootstrap install --zap` image rebuild on current overlay
 
 ## Fixed Issues
 
@@ -147,6 +149,8 @@ Use `./apply.sh --check [pmaports-dir]` for a dry run. `soc-qcom-msm8953-tuned`,
 - `irq-qcom-mpm` does not program `vMPM` wake timers (`TIMER0`/`TIMER1`), so `system-pc` is restricted to `s2idle` (`min-residency-us = <10000000>`).
 - Waking with `KEY_POWER` from manual `/sys/power/state` while screen was on passes the press to PowerDevil (toggles screen off once).
 - `qbootctl.service` fails (expected on non-A/B Samsung bootloader).
+- `app-vvmd@autostart.service` fails in user systemd (phone voicemail daemon on Wi-Fi tablet).
+- `qmi-gnss-bridge.service` installs disabled by default preset and needs `sudo systemctl enable --now qmi-gnss-bridge.service` after first boot.
 - `pca953x 12-0020` (`PCAL6416A`) returns `-ENXIO` (unpopulated on rev 5, kept in shared DTS for older revisions).
 - `bq25890-charger-0` (`11-006b` sub-charger) reports `temp=850` (no NTC wired to TS pin, matches Android 4.9.337).
 - `cpu0: Failed to set OPP config` on boot from `qcom-cpufreq-nvmem` (`cpufreq-dt` still applies the full `652.8..1804.8 MHz` table).
