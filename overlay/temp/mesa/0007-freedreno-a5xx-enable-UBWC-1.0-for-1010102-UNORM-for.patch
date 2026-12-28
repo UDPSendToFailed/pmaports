@@ -1,0 +1,58 @@
+From d461c56cd9a7ba2f33a095763bf1112d77b2ba7c Mon Sep 17 00:00:00 2001
+From: UDPSendToFailed <udpsendtofailed@gmail.com>
+Date: Sun, 27 Dec 2026 13:06:06 +0100
+Subject: [PATCH 7/8] freedreno/a5xx: enable UBWC 1.0 for 1010102 UNORM formats
+
+dpu1 advertises DRM_FORMAT_MOD_QCOM_COMPRESSED for ARGB2101010 and
+XRGB2101010 using the same 64x16 meta tile and 4 KiB plane alignment as
+8888 UBWC, and KWin defaults to AR30 scanout.
+
+Allow PIPE_FORMAT_{R10G10B10A2,B10G10R10A2,B10G10R10X2}_UNORM in
+fd5_ok_ubwc_format() and return TILE5_3 for them in fd5_tile_mode().
+Leave BLIT2D ok_format() unchanged so non-3D copies fall back to
+u_blitter until 1010102 BLIT2D behavior is validated.
+
+Signed-off-by: UDPSendToFailed <udpsendtofailed@gmail.com>
+---
+ src/gallium/drivers/freedreno/a5xx/fd5_blitter.c  | 3 ++-
+ src/gallium/drivers/freedreno/a5xx/fd5_resource.c | 3 +++
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_blitter.c b/src/gallium/drivers/freedreno/a5xx/fd5_blitter.c
+index 1cd6c2cee17..e0fd2bacdd3 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_blitter.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_blitter.c
+@@ -13,6 +13,7 @@
+ #include "fd5_context.h"
+ #include "fd5_emit.h"
+ #include "fd5_format.h"
++#include "fd5_resource.h"
+ 
+ /* Make sure none of the requested dimensions extend beyond the size of the
+  * resource.  Not entirely sure why this happens, but sometimes it does, and
+@@ -644,7 +645,7 @@ fd5_tile_mode(const struct pipe_resource *tmpl)
+    /* basically just has to be a format we can blit, so uploads/downloads
+     * via linear staging buffer works:
+     */
+-   if (ok_format(tmpl->format))
++   if (ok_format(tmpl->format) || fd5_ok_ubwc_format(tmpl->format))
+       return TILE5_3;
+ 
+    return TILE5_LINEAR;
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_resource.c b/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
+index 1fae787657e..216b9af8114 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_resource.c
+@@ -23,6 +23,9 @@ fd5_ok_ubwc_format(enum pipe_format fmt)
+    case PIPE_FORMAT_R8G8B8X8_SRGB:
+    case PIPE_FORMAT_B8G8R8A8_SRGB:
+    case PIPE_FORMAT_B8G8R8X8_SRGB:
++   case PIPE_FORMAT_R10G10B10A2_UNORM:
++   case PIPE_FORMAT_B10G10R10A2_UNORM:
++   case PIPE_FORMAT_B10G10R10X2_UNORM:
+       return true;
+    default:
+       return false;
+-- 
+2.53.0
+

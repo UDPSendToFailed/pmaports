@@ -1,0 +1,44 @@
+From 3cf9aaedc90b3c54781380e4f65c10b9a342c316 Mon Sep 17 00:00:00 2001
+From: UDPSendToFailed <udpsendtofailed@gmail.com>
+Date: Sun, 27 Dec 2026 21:00:52 +0100
+Subject: [PATCH] freedreno: do not double-multiply zsbuf_cpp by sample count
+
+fdl5_layout_image(), fdl6_layout_image(), and fd_resource_layout() all
+multiply layout->cpp by nr_samples. gmem_key_init() multiplied
+rsc->layout.cpp (and rsc->stencil->layout.cpp) by pfb->samples a second
+time, inflating zsbuf_cpp by samples^2.
+
+On Adreno 506 (128 KiB GMEM, tile_align 64x32, gmem_align 16 KiB), a
+4x MSAA 128x128 R8 + D24S8 render target from QtWebEngine/angelfish
+computed cbuf_cpp[0]=4 and zsbuf_cpp[0]=64 (instead of 16), making the
+minimum 64x32 bin require 16 KiB + 128 KiB = 144 KiB > 128 KiB and
+causing calc_nbins() to spin indefinitely in Chrome_InProcGp.
+
+Use rsc->layout.cpp directly (matching emit_zs() in fd5_gmem.c), giving
+zsbuf_cpp[0]=16 and 16 KiB + 32 KiB = 48 KiB <= 128 KiB.
+
+Signed-off-by: UDPSendToFailed <udpsendtofailed@gmail.com>
+---
+ src/gallium/drivers/freedreno/freedreno_gmem.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/src/gallium/drivers/freedreno/freedreno_gmem.c b/src/gallium/drivers/freedreno/freedreno_gmem.c
+index accf3665ad6..110400caaf3 100644
+--- a/src/gallium/drivers/freedreno/freedreno_gmem.c
++++ b/src/gallium/drivers/freedreno/freedreno_gmem.c
+@@ -495,9 +495,10 @@ gmem_key_init(struct fd_batch *batch, bool assume_zs, bool no_scis_opt)
+ 
+    if (has_zs || assume_zs) {
+       struct fd_resource *rsc = fd_resource(pfb->zsbuf.texture);
+-      key->zsbuf_cpp[0] = rsc->layout.cpp * pfb->samples;
++      /* layout.cpp already includes the resource's nr_samples (see fdl5/fdl6/fd). */
++      key->zsbuf_cpp[0] = rsc->layout.cpp;
+       if (rsc->stencil)
+-         key->zsbuf_cpp[1] = rsc->stencil->layout.cpp * pfb->samples;
++         key->zsbuf_cpp[1] = rsc->stencil->layout.cpp;
+ 
+       /* If we clear z or s but not both, and we are using z24s8 (ie.
+        * !separate_stencil) then we need to restore the other, even if
+-- 
+2.53.0
+

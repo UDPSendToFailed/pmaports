@@ -1,0 +1,25 @@
+[Unit]
+Description=QMI LOC (QRTR) to NMEA Unix socket bridge
+After=qrtr-ns.service rmtfs.service
+Wants=qrtr-ns.service
+
+[Service]
+User=geoclue
+Group=geoclue
+RuntimeDirectory=qmi-gnss
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/python3 /usr/libexec/qmi-gnss-bridge
+Restart=on-failure
+RestartSec=5
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+PrivateTmp=true
+MemoryDenyWriteExecute=true
+RestrictRealtime=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

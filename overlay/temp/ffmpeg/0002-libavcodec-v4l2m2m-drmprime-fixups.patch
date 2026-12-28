@@ -1,0 +1,181 @@
+From: UDPSendToFailed <udpsendtofailed@gmail.com>
+Subject: [PATCH] libavcodec: v4l2m2m: fix multiplanar offset, hwcontext lifecycle, and fd init
+
+- Use fmt.pix_mp.height for multiplanar NV12/NV21/YUV420P UV offsets in
+  v4l2_get_drm_frame().
+- Initialize drm_frame.objects[i].fd to -1 before VIDIOC_EXPBUF and reset
+  it to -1 after close() in v4l2_release_buffers().
+- Move AVHWFramesContext allocation out of ff_v4l2_buffer_initialize() into
+  ff_v4l2_context_init() so it runs once per capture context, fall back to
+  format dimensions if crop width/height is zero, and unref frames_ref and
+  device_ref on release/destroy.
+- Guard av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_DRM) on s->output_drm and
+  return AVERROR(EINVAL) instead of 0 when ff_get_format() returns
+  AV_PIX_FMT_NONE.
+
+Signed-off-by: UDPSendToFailed <udpsendtofailed@gmail.com>
+---
+--- a/libavcodec/v4l2_buffers.c	2026-12-27 21:38:58.442687629 +0100
++++ b/libavcodec/v4l2_buffers.c	2026-12-27 21:38:43.035448413 +0100
+@@ -240,6 +240,9 @@
+ {
+     AVDRMFrameDescriptor *drm_desc = &avbuf->drm_frame;
+     AVDRMLayerDescriptor *layer;
++    unsigned int height = V4L2_TYPE_IS_MULTIPLANAR(avbuf->context->type) ?
++        avbuf->context->format.fmt.pix_mp.height :
++        avbuf->context->format.fmt.pix.height;
+ 
+     /* fill the DRM frame descriptor */
+     drm_desc->nb_objects = avbuf->num_planes;
+@@ -274,8 +277,7 @@
+         layer->nb_planes = 2;
+ 
+         layer->planes[1].object_index = 0;
+-        layer->planes[1].offset = avbuf->plane_info[0].bytesperline *
+-            avbuf->context->format.fmt.pix.height;
++        layer->planes[1].offset = avbuf->plane_info[0].bytesperline * height;
+         layer->planes[1].pitch = avbuf->plane_info[0].bytesperline;
+         break;
+ 
+@@ -289,14 +291,12 @@
+         layer->nb_planes = 3;
+ 
+         layer->planes[1].object_index = 0;
+-        layer->planes[1].offset = avbuf->plane_info[0].bytesperline *
+-            avbuf->context->format.fmt.pix.height;
++        layer->planes[1].offset = avbuf->plane_info[0].bytesperline * height;
+         layer->planes[1].pitch = avbuf->plane_info[0].bytesperline >> 1;
+ 
+         layer->planes[2].object_index = 0;
+         layer->planes[2].offset = layer->planes[1].offset +
+-            ((avbuf->plane_info[0].bytesperline *
+-              avbuf->context->format.fmt.pix.height) >> 2);
++            ((avbuf->plane_info[0].bytesperline * height) >> 2);
+         layer->planes[2].pitch = avbuf->plane_info[0].bytesperline >> 1;
+         break;
+ 
+@@ -660,26 +660,8 @@
+     avbuf->buf.type = ctx->type;
+     avbuf->buf.index = index;
+ 
+-    if (buf_to_m2mctx(avbuf)->output_drm) {
+-        AVHWFramesContext *hwframes;
+-
+-        av_buffer_unref(&ctx->frames_ref);
+-
+-        ctx->frames_ref = av_hwframe_ctx_alloc(buf_to_m2mctx(avbuf)->device_ref);
+-        if (!ctx->frames_ref) {
+-            ret = AVERROR(ENOMEM);
+-            return ret;
+-        }
+-
+-        hwframes = (AVHWFramesContext*)ctx->frames_ref->data;
+-        hwframes->format = AV_PIX_FMT_DRM_PRIME;
+-        hwframes->sw_format = ctx->av_pix_fmt;
+-        hwframes->width = ctx->width;
+-        hwframes->height = ctx->height;
+-        ret = av_hwframe_ctx_init(ctx->frames_ref);
+-        if (ret < 0)
+-            return ret;
+-    }
++    for (i = 0; i < AV_DRM_MAX_PLANES; i++)
++        avbuf->drm_frame.objects[i].fd = -1;
+ 
+     if (V4L2_TYPE_IS_MULTIPLANAR(ctx->type)) {
+         avbuf->buf.length = VIDEO_MAX_PLANES;
+--- a/libavcodec/v4l2_context.c	2026-12-27 21:38:58.443024546 +0100
++++ b/libavcodec/v4l2_context.c	2026-12-27 21:38:47.213390801 +0100
+@@ -470,6 +470,7 @@
+                             ctx->name, i, j, buffer->drm_frame.objects[j].fd,
+                             av_err2str(AVERROR(errno)));
+                     }
++                    buffer->drm_frame.objects[j].fd = -1;
+                 }
+             }
+ unmap:
+@@ -749,6 +750,7 @@
+         av_log(logger(ctx), AV_LOG_WARNING, "V4L2 failed to unmap the %s buffers\n", ctx->name);
+ 
+     av_freep(&ctx->buffers);
++    av_buffer_unref(&ctx->frames_ref);
+ }
+ 
+ int ff_v4l2_context_init(V4L2Context* ctx)
+@@ -783,6 +785,26 @@
+         return AVERROR(ENOMEM);
+     }
+ 
++    if (!V4L2_TYPE_IS_OUTPUT(ctx->type) && s->output_drm) {
++        AVHWFramesContext *hwframes;
++
++        av_buffer_unref(&ctx->frames_ref);
++        ctx->frames_ref = av_hwframe_ctx_alloc(s->device_ref);
++        if (!ctx->frames_ref) {
++            ret = AVERROR(ENOMEM);
++            goto error;
++        }
++
++        hwframes = (AVHWFramesContext *)ctx->frames_ref->data;
++        hwframes->format = AV_PIX_FMT_DRM_PRIME;
++        hwframes->sw_format = ctx->av_pix_fmt;
++        hwframes->width = ctx->width ? ctx->width : v4l2_get_width(&ctx->format);
++        hwframes->height = ctx->height ? ctx->height : v4l2_get_height(&ctx->format);
++        ret = av_hwframe_ctx_init(ctx->frames_ref);
++        if (ret < 0)
++            goto error;
++    }
++
+     for (i = 0; i < req.count; i++) {
+         ctx->buffers[i].context = ctx;
+         ret = ff_v4l2_buffer_initialize(&ctx->buffers[i], i);
+@@ -806,6 +828,7 @@
+     v4l2_release_buffers(ctx);
+ 
+     av_freep(&ctx->buffers);
++    av_buffer_unref(&ctx->frames_ref);
+ 
+     return ret;
+ }
+--- a/libavcodec/v4l2_m2m.c	2026-08-04 00:14:47.000000000 +0200
++++ b/libavcodec/v4l2_m2m.c	2026-12-27 21:38:43.051448406 +0100
+@@ -259,6 +259,7 @@
+         close(s->fd);
+     av_frame_free(&s->frame);
+     av_packet_unref(&s->buf_pkt);
++    av_buffer_unref(&s->device_ref);
+ }
+ 
+ av_cold int ff_v4l2_m2m_codec_end(V4L2m2mPriv *priv)
+--- a/libavcodec/v4l2_m2m_dec.c	2026-12-27 21:38:58.443235040 +0100
++++ b/libavcodec/v4l2_m2m_dec.c	2026-12-27 21:38:43.055448405 +0100
+@@ -229,21 +229,20 @@
+         s->output_drm = 1;
+         break;
+     case AV_PIX_FMT_NONE:
+-        return 0;
+-        break;
++        return AVERROR(EINVAL);
+     default:
+         break;
+     }
+ 
+-    s->device_ref = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_DRM);
+-    if (!s->device_ref) {
+-        ret = AVERROR(ENOMEM);
+-        return ret;
+-    }
++    if (s->output_drm) {
++        s->device_ref = av_hwdevice_ctx_alloc(AV_HWDEVICE_TYPE_DRM);
++        if (!s->device_ref)
++            return AVERROR(ENOMEM);
+ 
+-    ret = av_hwdevice_ctx_init(s->device_ref);
+-    if (ret < 0)
+-        return ret;
++        ret = av_hwdevice_ctx_init(s->device_ref);
++        if (ret < 0)
++            return ret;
++    }
+ 
+     s->avctx = avctx;
+     ret = ff_v4l2_m2m_codec_init(priv);

@@ -1,0 +1,6 @@
+# Enable runtime PM autosuspend on the USB controller and QUSB2 PHY on
+# Samsung Galaxy Tab A 10.5 WiFi (gta2xlwifi) so all gcc_*usb* clocks gate
+# while unplugged. Verified across unplug/replug and OTG transitions.
+ACTION=="add|bind", SUBSYSTEM=="platform", KERNEL=="7000000.usb|79000.phy", \
+	PROGRAM="/bin/sh -c 'grep -qa samsung,gta2xlwifi /sys/firmware/devicetree/base/compatible'", \
+	ATTR{power/control}="auto"

@@ -1,0 +1,149 @@
+From f9c018f3b7e7c6d0c9bc2e1cb2c3a536ac8d1277 Mon Sep 17 00:00:00 2001
+From: UDPSendToFailed <udpsendtofailed@gmail.com>
+Date: Sun, 27 Dec 2026 01:11:23 +0100
+Subject: [PATCH 2/8] freedreno/a5xx: wire up fd_autotune for GMEM vs sysmem
+ selection
+
+a5xx never wired up fd_autotune sample-count tracking or set
+screen->gmem_reason_mask, so fd_autotune_use_bypass() always fell back
+to GMEM whenever cleared || gmem_reason || num_draws > 5. On Adreno 506
+under Firefox/WebRender, GALLIUM_HUD showed batches-sysmem=0 with ~66%
+of GMEM batches performing mem->gmem restores from linear DRAM; forcing
+sysmem reduced blur/transform frame times by 15.6-24.1% at 600 MHz.
+
+Wire emit_common_init()/emit_common_fini() into fd5_gmem.c using the
+existing RB_SAMPLE_COUNT_CONTROL/ADDR + ZPASS_DONE sequence from
+fd5_query.c, enable SAMPLES_PASSED on non-binning draw passes in
+fd5_emit_render_cntl(), and set screen->gmem_reason_mask to match a6xx.
+
+Signed-off-by: UDPSendToFailed <udpsendtofailed@gmail.com>
+---
+ src/gallium/drivers/freedreno/a5xx/fd5_gmem.c | 61 +++++++++++++++++++
+ .../drivers/freedreno/a5xx/fd5_screen.c       |  4 ++
+ 2 files changed, 65 insertions(+)
+
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c b/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
+index a2c19540647..09082a19d32 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
+@@ -12,6 +12,7 @@
+ #include "util/u_memory.h"
+ #include "util/u_string.h"
+ 
++#include "freedreno_autotune.h"
+ #include "freedreno_draw.h"
+ #include "freedreno_resource.h"
+ #include "freedreno_state.h"
+@@ -374,6 +375,55 @@ emit_binning_pass(struct fd_batch *batch) assert_dt
+    OUT_RING(ring, 0x0);
+ }
+ 
++static void
++emit_common_init(struct fd_batch *batch) assert_dt
++{
++   struct fd_autotune *at = &batch->ctx->autotune;
++   struct fd_batch_result *result = batch->autotune_result;
++   struct fd_ringbuffer *ring = batch->gmem;
++
++   if (!result)
++      return;
++
++   OUT_PKT4(ring, REG_A5XX_RB_SAMPLE_COUNT_CONTROL, 1);
++   OUT_RING(ring, A5XX_RB_SAMPLE_COUNT_CONTROL_COPY);
++
++   OUT_PKT4(ring, REG_A5XX_RB_SAMPLE_COUNT_ADDR, 2);
++   OUT_RELOC(ring, results_ptr(at, result[result->idx].samples_start), 0, 0);
++
++   fd5_event_write(batch, ring, ZPASS_DONE, false);
++   fd_reset_wfi(batch);
++}
++
++static void
++emit_common_fini(struct fd_batch *batch) assert_dt
++{
++   struct fd_autotune *at = &batch->ctx->autotune;
++   struct fd_batch_result *result = batch->autotune_result;
++   struct fd_ringbuffer *ring = batch->gmem;
++
++   if (!result)
++      return;
++
++   OUT_PKT7(ring, CP_WAIT_MEM_WRITES, 0);
++
++   OUT_PKT4(ring, REG_A5XX_RB_SAMPLE_COUNT_CONTROL, 1);
++   OUT_RING(ring, A5XX_RB_SAMPLE_COUNT_CONTROL_COPY);
++
++   OUT_PKT4(ring, REG_A5XX_RB_SAMPLE_COUNT_ADDR, 2);
++   OUT_RELOC(ring, results_ptr(at, result[result->idx].samples_end), 0, 0);
++
++   fd5_event_write(batch, ring, ZPASS_DONE, false);
++   fd_reset_wfi(batch);
++
++   OUT_PKT7(ring, CP_WAIT_MEM_WRITES, 0);
++
++   OUT_PKT7(ring, CP_EVENT_WRITE, 4);
++   OUT_RING(ring, CP_EVENT_WRITE_0_EVENT(CACHE_FLUSH_TS));
++   OUT_RELOC(ring, results_ptr(at, fence), 0, 0);
++   OUT_RING(ring, result->fence);
++}
++
+ /* before first tile */
+ static void
+ fd5_emit_tile_init(struct fd_batch *batch) assert_dt
+@@ -430,6 +480,9 @@ fd5_emit_tile_init(struct fd_batch *batch) assert_dt
+ 
+    fd5_set_render_mode(batch->ctx, ring, GMEM);
+ 
++   if (!batch->nondraw)
++      emit_common_init(batch);
++
+    /* XXX If we're in gmem mode but not doing HW binning, then after the first
+     * tile we should disable stream output (fd6_gmem.c doesn't do that either).
+     */
+@@ -696,6 +749,9 @@ fd5_emit_tile_fini(struct fd_batch *batch) assert_dt
+ 
+    fd5_emit_lrz_flush(batch, ring);
+ 
++   if (!batch->nondraw)
++      emit_common_fini(batch);
++
+    fd5_cache_flush(batch, ring);
+    fd5_set_render_mode(batch->ctx, ring, BYPASS);
+ }
+@@ -765,6 +821,8 @@ fd5_emit_sysmem_prep(struct fd_batch *batch) assert_dt
+    emit_zs(ring, &pfb->zsbuf, NULL);
+    emit_mrt(ring, pfb->nr_cbufs, pfb->cbufs, NULL);
+    emit_msaa(ring, pfb->samples);
++
++   emit_common_init(batch);
+ }
+ 
+ static void
+@@ -777,6 +835,9 @@ fd5_emit_sysmem_fini(struct fd_batch *batch)
+ 
+    fd5_emit_lrz_flush(batch, ring);
+ 
++   if (!batch->nondraw)
++      emit_common_fini(batch);
++
+    fd5_event_write(batch, ring, PC_CCU_FLUSH_COLOR_TS, true);
+    fd5_event_write(batch, ring, PC_CCU_FLUSH_DEPTH_TS, true);
+ }
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_screen.c b/src/gallium/drivers/freedreno/a5xx/fd5_screen.c
+index c47fe405563..6da8d999eac 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_screen.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_screen.c
+@@ -124,6 +124,10 @@ fd5_screen_init(struct pipe_screen *pscreen)
+ {
+    struct fd_screen *screen = fd_screen(pscreen);
+    screen->max_rts = A5XX_MAX_RENDER_TARGETS;
++   screen->gmem_reason_mask =
++      FD_GMEM_CLEARS_DEPTH_STENCIL |
++      FD_GMEM_DEPTH_ENABLED | FD_GMEM_STENCIL_ENABLED |
++      FD_GMEM_BLEND_ENABLED | FD_GMEM_LOGICOP_ENABLED;
+    pscreen->context_create = fd5_context_create;
+    pscreen->is_format_supported = fd5_screen_is_format_supported;
+ 
+-- 
+2.53.0
+

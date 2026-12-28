@@ -1,0 +1,112 @@
+From 3610a396ee738bddaf5be5ae1fbcb26cef6d1ce7 Mon Sep 17 00:00:00 2001
+From: UDPSendToFailed <udpsendtofailed@gmail.com>
+Date: Sun, 27 Dec 2026 01:36:27 +0100
+Subject: [PATCH 3/8] freedreno/a5xx: program highest_bank_bit in RB_MODE_CNTL
+ and TPL1_MODE_CNTL
+
+fd5_emit_restore() and fd5_blitter.c hardcoded RB_MODE_CNTL (0x44/0x04)
+and TPL1_MODE_CNTL (0x544/0x344), encoding highest_bank_bit=15
+((15-13)=2 in bits [2:1] and [8:7], matching downstream a5xx_hw_init()).
+Because neither register is in a5xx_gpu.c's CP_PROTECT list, every
+batch overwrote the kernel's hbb=14 programming on a506/a508/a509/a512.
+
+Add fd5_hbb() deriving (highest_bank_bit - 13) & 0x3 from
+screen->info->highest_bank_bit (verified against SM-T590 live.dts
+qcom,highest-bank-bit = <14>) and preserve all other control bits.
+
+Signed-off-by: UDPSendToFailed <udpsendtofailed@gmail.com>
+---
+ src/gallium/drivers/freedreno/a5xx/fd5_blitter.c | 10 ++++++----
+ src/gallium/drivers/freedreno/a5xx/fd5_emit.c    |  6 ++++--
+ src/gallium/drivers/freedreno/a5xx/fd5_emit.h    |  9 +++++++++
+ 3 files changed, 19 insertions(+), 6 deletions(-)
+
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_blitter.c b/src/gallium/drivers/freedreno/a5xx/fd5_blitter.c
+index 45397605ad8..01a786d8192 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_blitter.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_blitter.c
+@@ -183,8 +183,10 @@ can_do_blit(const struct pipe_blit_info *info)
+ }
+ 
+ static void
+-emit_setup(struct fd_ringbuffer *ring)
++emit_setup(struct fd_screen *screen, struct fd_ringbuffer *ring)
+ {
++   uint32_t hbb = fd5_hbb(screen);
++
+    OUT_PKT4(ring, REG_A5XX_RB_RENDER_CNTL, 1);
+    OUT_RING(ring, 0x00000008);
+ 
+@@ -201,13 +203,13 @@ emit_setup(struct fd_ringbuffer *ring)
+    OUT_RING(ring, A5XX_RB_CNTL_BYPASS);
+ 
+    OUT_PKT4(ring, REG_A5XX_RB_MODE_CNTL, 1);
+-   OUT_RING(ring, 0x00000004); /* RB_MODE_CNTL */
++   OUT_RING(ring, hbb << 1); /* RB_MODE_CNTL */
+ 
+    OUT_PKT4(ring, REG_A5XX_SP_MODE_CNTL, 1);
+    OUT_RING(ring, 0x0000000c); /* SP_MODE_CNTL */
+ 
+    OUT_PKT4(ring, REG_A5XX_TPL1_MODE_CNTL, 1);
+-   OUT_RING(ring, 0x00000344); /* TPL1_MODE_CNTL */
++   OUT_RING(ring, 0x00000244 | (hbb << 7)); /* TPL1_MODE_CNTL */
+ 
+    OUT_PKT4(ring, REG_A5XX_HLSQ_MODE_CNTL, 1);
+    OUT_RING(ring, 0x00000002); /* HLSQ_MODE_CNTL */
+@@ -478,7 +480,7 @@ fd5_blitter_blit(struct fd_context *ctx,
+ 
+    fd_batch_update_queries(batch);
+ 
+-   emit_setup(batch->draw);
++   emit_setup(ctx->screen, batch->draw);
+ 
+    if ((info->src.resource->target == PIPE_BUFFER) &&
+        (info->dst.resource->target == PIPE_BUFFER)) {
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_emit.c b/src/gallium/drivers/freedreno/a5xx/fd5_emit.c
+index 3313b6a279c..064eb04188c 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_emit.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_emit.c
+@@ -1029,8 +1029,10 @@ fd5_emit_restore(struct fd_batch *batch, struct fd_ringbuffer *ring)
+    OUT_RING(ring, 0x00000000); /* UNKNOWN_E292 */
+    OUT_RING(ring, 0x00000000); /* UNKNOWN_E293 */
+ 
++   uint32_t hbb = fd5_hbb(ctx->screen);
++
+    OUT_PKT4(ring, REG_A5XX_RB_MODE_CNTL, 1);
+-   OUT_RING(ring, 0x00000044); /* RB_MODE_CNTL */
++   OUT_RING(ring, 0x00000040 | (hbb << 1)); /* RB_MODE_CNTL */
+ 
+    OUT_PKT4(ring, REG_A5XX_RB_DBG_ECO_CNTL, 1);
+    OUT_RING(ring, 0x00100000 |
+@@ -1057,7 +1059,7 @@ fd5_emit_restore(struct fd_batch *batch, struct fd_ringbuffer *ring)
+    }
+ 
+    OUT_PKT4(ring, REG_A5XX_TPL1_MODE_CNTL, 1);
+-   OUT_RING(ring, 0x00000544); /* TPL1_MODE_CNTL */
++   OUT_RING(ring, 0x00000444 | (hbb << 7)); /* TPL1_MODE_CNTL */
+ 
+    OUT_PKT4(ring, REG_A5XX_HLSQ_TIMEOUT_THRESHOLD_0, 2);
+    OUT_RING(ring, 0x00000080); /* HLSQ_TIMEOUT_THRESHOLD_0 */
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_emit.h b/src/gallium/drivers/freedreno/a5xx/fd5_emit.h
+index 7add21ad400..e241a107b0a 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_emit.h
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_emit.h
+@@ -140,6 +140,15 @@ fd5_emit_blit(struct fd_batch *batch, struct fd_ringbuffer *ring)
+    emit_marker5(ring, 7);
+ }
+ 
++static inline uint32_t
++fd5_hbb(const struct fd_screen *screen)
++{
++   uint32_t hbb = screen->info->highest_bank_bit;
++   if (hbb >= 13)
++      return (hbb - 13) & 0x3;
++   return 2; /* historical a530/a540 default (highest_bank_bit = 15) */
++}
++
+ static inline void
+ fd5_emit_render_cntl(struct fd_context *ctx, bool blit, bool binning) assert_dt
+ {
+-- 
+2.53.0
+

@@ -1,0 +1,145 @@
+# Co-Maintainer: Victor Pavlov (vipaoL) <vipaolmail@gmail.com>
+maintainer="Barnabas Czeman <barnabas.czeman@postmarketos.org>"
+pkgname=soc-qcom-msm8953
+pkgdesc="Common package for Qualcomm MSM8953 devices"
+pkgver=22
+pkgrel=6
+url="https://postmarketos.org"
+license="BSD-3-Clause"
+arch="aarch64"
+options="!check !archcheck !tracedeps pmb:cross-native"
+depends="$pkgname-ucm swclock-offset"
+install="$pkgname-modem-openrc.post-install $pkgname-modem-openrc.post-upgrade"
+subpackages="
+	$pkgname-firefox
+	$pkgname-gnss
+	$pkgname-gpu
+	$pkgname-modem
+	$pkgname-modem-openrc:modem_openrc
+	$pkgname-mpv
+	$pkgname-tuned
+	$pkgname-ucm
+"
+
+_ucm_commit="501bb905f2a34c0a9a4afbf6db190cb9e9cbec91"
+source="
+	$pkgname-$_ucm_commit.tar.gz::https://github.com/msm8953-mainline/alsa-ucm-conf/archive/$_ucm_commit.tar.gz
+	51-qcom.conf
+	90-msm8953-venus.js
+	90-msm8953-qmi-gnss.conf
+	adreno-a506-quirks.sh
+	moto-modem-rfs-setup.openrc
+	mpv.conf
+	q6voiced.conf
+	qmi-gnss-bridge
+	qmi-gnss-bridge.service
+	samsung-gta2xl.conf
+	samsung-gta2xl-HiFi.conf
+	tuned-balanced.conf
+	tuned-throughput-performance.conf
+"
+
+package() {
+	mkdir -p "$pkgdir"
+	install -Dm644 "$srcdir"/51-qcom.conf \
+		-t "$pkgdir"/usr/share/wireplumber/wireplumber.conf.d
+}
+
+ucm() {
+	provides="alsa-ucm-conf=0.$pkgver-r$pkgrel" # versioned provides need to be below default version
+
+	cd "$srcdir/alsa-ucm-conf-$_ucm_commit"
+	mkdir -p "$subpkgdir"/usr/share/alsa
+	cp -r ucm2 "$subpkgdir"/usr/share/alsa
+	install -Dm644 "$srcdir"/samsung-gta2xl.conf \
+		"$subpkgdir"/usr/share/alsa/ucm2/conf.d/samsung-gta2xl/samsung-gta2xl.conf
+	install -Dm644 "$srcdir"/samsung-gta2xl-HiFi.conf \
+		"$subpkgdir"/usr/share/alsa/ucm2/Samsung/gta2xl/HiFi.conf
+}
+
+modem() {
+	depends="
+		msm-modem-uim-selection
+		q6voiced
+		qrtr
+		rmtfs
+		tqftpserv
+	"
+
+	install -Dm644 "$srcdir"/q6voiced.conf \
+		-t "$subpkgdir"/usr/share/q6voiced/
+}
+
+modem_openrc() {
+	install_if="$pkgname-modem=$pkgver-r$pkgrel openrc"
+	depends="
+		openrc
+		q6voiced-openrc
+		rmtfs-openrc
+		tqftpserv-openrc
+	"
+	install -Dm755 $srcdir/moto-modem-rfs-setup.openrc "$subpkgdir"/etc/init.d/moto-modem-rfs-setup
+}
+
+gpu() {
+	pkgdesc="Various GPU workarounds for Adreno a506"
+	install_if="$pkgname=$pkgver-r$pkgrel mesa-dri-gallium"
+
+	install -Dm644 "$srcdir"/adreno-a506-quirks.sh \
+		"$subpkgdir"/etc/profile.d/adreno-a506-quirks.sh
+}
+
+firefox() {
+	pkgdesc="Firefox hardware video decode defaults for MSM8953 Venus"
+	install_if="$pkgname=$pkgver-r$pkgrel firefox"
+
+	install -Dm644 "$srcdir"/90-msm8953-venus.js \
+		"$subpkgdir"/usr/lib/firefox/browser/defaults/preferences/90-msm8953-venus.js
+}
+
+mpv() {
+	pkgdesc="mpv hardware video decode defaults for MSM8953 Venus"
+	install_if="$pkgname=$pkgver-r$pkgrel mpv"
+
+	install -Dm644 "$srcdir"/mpv.conf \
+		"$subpkgdir"/etc/mpv/mpv.conf
+}
+
+tuned() {
+	pkgdesc="TuneD CPU/GPU scaling profile overrides for MSM8953"
+	install_if="$pkgname=$pkgver-r$pkgrel tuned"
+
+	install -Dm644 "$srcdir"/tuned-balanced.conf \
+		"$subpkgdir"/etc/tuned/profiles/balanced/tuned.conf
+	install -Dm644 "$srcdir"/tuned-throughput-performance.conf \
+		"$subpkgdir"/etc/tuned/profiles/throughput-performance/tuned.conf
+}
+
+gnss() {
+	pkgdesc="On-demand QMI LOC (QRTR) to GeoClue NMEA bridge for Wi-Fi-only MSM8953"
+	depends="geoclue python3"
+
+	install -Dm755 "$srcdir"/qmi-gnss-bridge \
+		"$subpkgdir"/usr/libexec/qmi-gnss-bridge
+	install -Dm644 "$srcdir"/qmi-gnss-bridge.service \
+		"$subpkgdir"/usr/lib/systemd/system/qmi-gnss-bridge.service
+	install -Dm644 "$srcdir"/90-msm8953-qmi-gnss.conf \
+		"$subpkgdir"/etc/geoclue/conf.d/90-msm8953-qmi-gnss.conf
+}
+
+sha512sums="
+18df4a3f8830d7f9e3b3eaee917347ab886f4025f0394508caf68854b88bacc974303599ad037e9a7e421897dd523b877ee4cd6a6a7f8f5ca388f3e2b79cebe0  soc-qcom-msm8953-501bb905f2a34c0a9a4afbf6db190cb9e9cbec91.tar.gz
+28c14f47eaedec577d152001c51753537c98f267ac4a0acf78a304efebe5f6a1b4dc6d501497da9a0a925806a1d9c80b25e001cf9b1eb21efa22cd6a41ff753b  51-qcom.conf
+ee26fb87616585a1dd164fed7c0c23d13480db5516d4c14b4de5aa8b01488a9e3686e9b898b2f9d31131c20372fe77bdade3845cc931fe0e48b11ec68812831f  90-msm8953-venus.js
+6416d540560b8e650ecc556bb0b80e12c52f193cebfe7fa5303d6d21e1b28ee53e584d3cb0a02f99341002c3520c24fbf13f7795701a8d3689814fab4dc393ee  90-msm8953-qmi-gnss.conf
+3da6c9afeb69c17cf0228451f7a4903d0d5d1f140d2bb03e6d302a325735c8e3bd199d97b07794ed7f095b5416a1baf329049454ddf856e6f8fd5ea45a0bc45e  adreno-a506-quirks.sh
+e554fd15fff82ee0dbf59841cbbb24fa42aec139ceb583180d2ceaf5ce6745eb25ff09fd690d73c46974738f31368c3cb346470b9c6136de523ce3270a93d67b  moto-modem-rfs-setup.openrc
+acdd7eb1449434e589802810cf5d3f117afb45538ca004ccc3726972724414f8b48e61f8955f52787dea99c341ec7543a49b996a2dafd22b23d64db2396c1cc5  mpv.conf
+3a4a9322839d4b3ef9d79668a37840a9f444954759ae3c512e694051d2f9a2573db42ad6c4c1a5c75eeb861232a27ba1a8cef9b503decd54ead25a96e3dd6f98  q6voiced.conf
+0cf8063e532b9af919113b7430b3583642e7e2199140c61590692153a60077e14ac09d277cdac3b58df6d3c2a6ddef89770098b371765a625ecdd6f8892512e1  qmi-gnss-bridge
+0d6bb4b24880de5a73a01b067af871be5882fc0bfe6191416d4a7f56dc99f78e48467fda4a7413edb0ba71d9ef08e8c89fc943d63a5df4a4b22a5e1197d1d6b0  qmi-gnss-bridge.service
+285aa828f59644969d141e406680c0f82847bbe098eab84774d9a479eceb7dfc03f2d2d98998ffc9dd404a52f5a81e6b6fd85038a5545254f3d3318215104509  samsung-gta2xl.conf
+d9b39a0f6b7098223eb8fc79faa2f3f53a7db7723e0a648ad87ecacc5cf7be07910e85a3a499a2874f4e71b0eb26f7ab098e27c4a5e44ca05b39a9f29be51695  samsung-gta2xl-HiFi.conf
+fb9453c1a06d1412e15ae71cead5052e213a61460c9a6daf06ef25f437758a7230c8ce1c12408f0e1977fcc131a05fd2ded600a5b975a1e8ac8df962184c578b  tuned-balanced.conf
+29082ef1d3a3c5851c1be6d623ce9a078d56e385c4823fc53f8d1ee97773d3411724e5574f8c9984401577bafb050ecef243c00b7f530d3ad823d540ddfaf6c8  tuned-throughput-performance.conf
+"

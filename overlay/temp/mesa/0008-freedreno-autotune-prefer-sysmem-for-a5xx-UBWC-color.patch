@@ -1,0 +1,82 @@
+From 18a8af3b8c4b35a825c858819bd9ab4cf928147b Mon Sep 17 00:00:00 2001
+From: UDPSendToFailed <udpsendtofailed@gmail.com>
+Date: Sun, 27 Dec 2026 13:35:56 +0100
+Subject: [PATCH 8/8] freedreno/autotune: prefer sysmem for a5xx UBWC color
+ passes
+
+On a5xx (Adreno 506), fd_autotune's hardcoded total_draw_cost < 3000.0f
+forces GMEM for full-screen 1200x1920 UBWC passes (>= 2.3M samples),
+including single-draw FastBlur pyramid passes and low-overdraw KWin
+composites. Offscreen AR30 measurements at 600 MHz show UBWC sysmem
+outperforms UBWC GMEM across 1-10 blended layers (1L: 3.51 vs 3.97 ms;
+4L: 10.42 vs 11.17 ms; 10L: 24.41 vs 25.58 ms), while linear sysmem is
+substantially slower than linear GMEM (4L: 16.65 vs 12.18 ms).
+
+Bypass GMEM on a5xx when all active color attachments are UBWC-enabled
+and non-MSAA, keeping linear passes on GMEM. Also guard num_draws == 0
+to avoid 0/0 NaN in total_draw_cost on clear-only batches.
+
+Signed-off-by: UDPSendToFailed <udpsendtofailed@gmail.com>
+---
+ .../drivers/freedreno/freedreno_autotune.c    | 31 +++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+diff --git a/src/gallium/drivers/freedreno/freedreno_autotune.c b/src/gallium/drivers/freedreno/freedreno_autotune.c
+index aa8bf9afdcb..551f5eb39af 100644
+--- a/src/gallium/drivers/freedreno/freedreno_autotune.c
++++ b/src/gallium/drivers/freedreno/freedreno_autotune.c
+@@ -5,6 +5,7 @@
+ 
+ #include "freedreno_autotune.h"
+ #include "freedreno_batch.h"
++#include "freedreno_resource.h"
+ #include "freedreno_util.h"
+ 
+ /**
+@@ -148,6 +149,23 @@ fallback_use_bypass(struct fd_batch *batch)
+    return true;
+ }
+ 
++static bool
++all_cbufs_ubwc(const struct pipe_framebuffer_state *pfb)
++{
++   bool any = false;
++
++   for (unsigned i = 0; i < pfb->nr_cbufs; i++) {
++      if (!pfb->cbufs[i].texture)
++         continue;
++      any = true;
++      if (!fd_resource_ubwc_enabled(fd_resource(pfb->cbufs[i].texture),
++                                    pfb->cbufs[i].level))
++         return false;
++   }
++
++   return any;
++}
++
+ /**
+  * A magic 8-ball that tells the gmem code whether we should do bypass mode
+  * for moar fps.
+@@ -177,6 +195,19 @@ fd_autotune_use_bypass(struct fd_autotune *at, struct fd_batch *batch)
+          return fallback_use_bypass(batch);
+    }
+ 
++   /* Avoid 0/0 NaN in total_draw_cost for clear-only batches. */
++   if (batch->num_draws == 0)
++      return true;
++
++   /* On a5xx with UBWC 1.0, sysmem outperforms GMEM for UBWC-backed color
++    * passes by avoiding binning, mem2gmem, and resolve overhead, while linear
++    * passes stay on GMEM where read-modify-write blending is substantially
++    * cheaper.
++    */
++   if (is_a5xx(batch->ctx->screen) && pfb->samples <= 1 &&
++       all_cbufs_ubwc(pfb))
++      return true;
++
+    struct fd_batch_history *history = get_history(at, batch);
+    if (!history)
+       return fallback_use_bypass(batch);
+-- 
+2.53.0
+

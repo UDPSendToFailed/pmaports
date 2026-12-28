@@ -1,0 +1,158 @@
+# Maintainer: UDPSendToFailed <udpsendtofailed@gmail.com>
+pkgname=mesa
+pkgver=26.3.2
+pkgrel=10
+pkgdesc="Mesa DRI OpenGL library (freedreno a5xx testing)"
+url="https://www.mesa3d.org"
+arch="aarch64"
+license="MIT AND SGI-B-2.0 AND BSL-1.0"
+subpackages="
+	$pkgname-dev
+	$pkgname-dri-gallium:_gallium
+	$pkgname-egl
+	$pkgname-gl
+	$pkgname-gles
+	$pkgname-gbm
+	"
+depends_dev="
+	libdrm-dev
+	libxdamage-dev
+	libxshmfence-dev
+	"
+makedepends="
+	$depends_dev
+	binutils
+	bison
+	elfutils-dev
+	eudev-dev
+	expat-dev
+	findutils
+	flex
+	gettext
+	libelf
+	libx11-dev
+	libxext-dev
+	libxfixes-dev
+	libxrandr-dev
+	libxxf86vm-dev
+	libxcb-dev
+	linux-headers
+	meson
+	py3-mako
+	py3-packaging
+	py3-yaml
+	python3
+	wayland-dev
+	wayland-protocols
+	xorgproto
+	zlib-dev
+	zstd-dev
+	"
+source="
+	https://mesa.freedesktop.org/archive/mesa-$pkgver.tar.xz
+	0001-freedreno-a5xx-use-per-level-tile-mode-in-texture-an.patch
+	0002-freedreno-a5xx-wire-up-fd_autotune-for-GMEM-vs-sysme.patch
+	0003-freedreno-a5xx-program-highest_bank_bit-in-RB_MODE_C.patch
+	0004-freedreno-a5xx-add-UBWC-1.0-support-for-single-level.patch
+	0005-freedreno-a5xx-use-canonical-WZYX-order-for-tiled-co.patch
+	0006-freedreno-a5xx-reset-RB_RENDER_CNTL-after-binning-pa.patch
+	0007-freedreno-a5xx-enable-UBWC-1.0-for-1010102-UNORM-for.patch
+	0008-freedreno-autotune-prefer-sysmem-for-a5xx-UBWC-color.patch
+	0009-freedreno-do-not-double-multiply-zsbuf_cpp-by-sample.patch
+	"
+builddir="$srcdir/mesa-$pkgver"
+options="!check"
+
+build() {
+	export CFLAGS="$CFLAGS -O2 -g1"
+	export CXXFLAGS="$CXXFLAGS -O2 -g1"
+	export CPPFLAGS="$CPPFLAGS -O2 -g1"
+
+	abuild-meson \
+		-Db_ndebug=true \
+		-Db_lto=false \
+		-Dallow-kcmp=enabled \
+		-Dexpat=enabled \
+		-Dshader-cache=enabled \
+		-Dxlib-lease=enabled \
+		-Dxmlconfig=enabled \
+		-Dzstd=enabled \
+		-Dbuild-tests=false \
+		-Ddri-drivers-path=/usr/lib/dri \
+		-Dgallium-drivers=freedreno \
+		-Dvulkan-drivers="" \
+		-Dvulkan-layers="" \
+		-Dfreedreno-kmds=msm \
+		-Dplatforms=x11,wayland \
+		-Dllvm=disabled \
+		-Dgbm=enabled \
+		-Dglx=dri \
+		-Dopengl=true \
+		-Dgles1=enabled \
+		-Dgles2=enabled \
+		-Degl=enabled \
+		-Dgallium-extra-hud=true \
+		-Dgallium-rusticl=false \
+		-Dgallium-va=disabled \
+		-Dvideo-codecs=all \
+		. output
+
+	meson compile -C output
+}
+
+package() {
+	DESTDIR="$pkgdir" meson install --no-rebuild -C output
+}
+
+egl() {
+	pkgdesc="Mesa libEGL runtime libraries"
+	depends="mesa=$pkgver-r$pkgrel mesa-gles=$pkgver-r$pkgrel"
+
+	amove usr/lib/libEGL.so*
+}
+
+gl() {
+	pkgdesc="Mesa libGL runtime libraries"
+	depends="mesa=$pkgver-r$pkgrel"
+
+	amove usr/lib/libGL.so*
+}
+
+gles() {
+	pkgdesc="Mesa libGLESv2 runtime libraries"
+	depends="mesa=$pkgver-r$pkgrel"
+
+	amove usr/lib/libGLES*.so*
+}
+
+gbm() {
+	pkgdesc="Mesa gbm library"
+	depends="mesa=$pkgver-r$pkgrel"
+
+	amove usr/lib/libgbm.so.*
+}
+
+_mv_links() {
+	install -d "$subpkgdir"/$1
+	find -L "$pkgdir"/$1 -samefile "$pkgdir"/$1/$2 -print0 \
+		| xargs -0 -I{} mv {} "$subpkgdir"/$1/
+}
+
+_gallium() {
+	pkgdesc="Mesa gallium DRI drivers"
+	depends="mesa=$pkgver-r$pkgrel"
+
+	_mv_links /usr/lib/dri msm_dri.so
+}
+sha512sums="
+5310730e3f3e4b8c258667dc0d38cb363da9ba29898ab20f47616e229817ca023ba6b2e660abf4392f72911e3211320d36ead699d09a615b3316060cbfd3b31a  mesa-26.3.2.tar.xz
+41aeb7778be2b28ae0c3320c95eb872aa79b679a502f592d07fcf5c104849da92c7ca731e3e5d63cdfbcb161d3f83c01ec5480091f63ef853e1e64bca96274da  0001-freedreno-a5xx-use-per-level-tile-mode-in-texture-an.patch
+b7ff5ccd9e39f2e591dc0f7a6a7dd811c4baa8157fa439aff6c7717797632ea2abfbdbb099cd1b7e9465da98786fe29b4d90e6d8ea6c8ae892df4150417da646  0002-freedreno-a5xx-wire-up-fd_autotune-for-GMEM-vs-sysme.patch
+f741b1942eab6dbe74ada3151439c42af401e04fd1a3154d965b0235fb1f4d8a45c4222106fd58f8e8ac082f3a345ea67a11790c29cc9b27c0eced978197798d  0003-freedreno-a5xx-program-highest_bank_bit-in-RB_MODE_C.patch
+58d455489b7b4672d2c527260d0051ae29f926a7140324be2e0b257ec9e5109600668e6109766215e6ed6394c776f3f5cc6392154a78f085ad3d7cad5c5f1394  0004-freedreno-a5xx-add-UBWC-1.0-support-for-single-level.patch
+4bc377b8b73e12b35613143ec3021baf52ef646783bdeaac2f65969585d5b1388d84bb88b6ce37666031fe4f9d6cb5ca34e7c5a5b54294ba6c1158b70e5623f8  0005-freedreno-a5xx-use-canonical-WZYX-order-for-tiled-co.patch
+5f58ee1b71714969c3a7717ffcf73a023539c095e4cb00210c1e9bbdacd81f262836f358c763b650a5dee279fcf7a6d76f24d4da669173cfe30f9fdd10cefe83  0006-freedreno-a5xx-reset-RB_RENDER_CNTL-after-binning-pa.patch
+2f815c2bd0fb130b13ab9879624a4e3338d097b589769da1dabfef636ce5b8a1fbef5c9c08c6f75f2b62525ae7e49d66fde41f18f688ddaaea4dd6f1569247c1  0007-freedreno-a5xx-enable-UBWC-1.0-for-1010102-UNORM-for.patch
+762aad84a30c4d3029a46462a1a416f69f8d582bb406f97b5617d5a47675d01372e12637ef37af1d70e633c152743ce8ddf188ff75b28347bbe399bc1da06d57  0008-freedreno-autotune-prefer-sysmem-for-a5xx-UBWC-color.patch
+8ced5d96e80ae50798313c2bde55de1349c52d7009ebe680041de2c3760b243b93378cac9d9d3f89a1439a71103e297dd6db48e44422ebb92df747c84c1c377b  0009-freedreno-do-not-double-multiply-zsbuf_cpp-by-sample.patch
+"

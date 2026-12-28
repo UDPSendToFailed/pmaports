@@ -1,0 +1,28 @@
+From: UDPSendToFailed <udpsendtofailed@gmail.com>
+Subject: [PATCH] libavcodec: v4l2_buffers: fall back to v4l2_timebase when unset
+
+Callers that pass microsecond timestamps without populating either
+avctx->pkt_timebase or avctx->time_base (e.g., Firefox's
+FFmpegVideoDecoder) cause v4l2_get_timebase() to return {0, 1}.
+av_rescale_q() then produces 0 in v4l2_set_pts() and INT64_MIN
+(AV_NOPTS_VALUE) in v4l2_get_pts(), triggering
+NS_ERROR_DOM_MEDIA_OVERFLOW_ERR in Firefox.
+
+Fall back to v4l2_timebase ({1, USEC_PER_SEC}) when neither time base
+has a non-zero numerator.
+
+Signed-off-by: UDPSendToFailed <udpsendtofailed@gmail.com>
+---
+--- a/libavcodec/v4l2_buffers.c
++++ b/libavcodec/v4l2_buffers.c
+@@ -59,7 +59,9 @@
+ 
+     if (s->avctx->pkt_timebase.num)
+         return s->avctx->pkt_timebase;
+-    return s->avctx->time_base;
++    if (s->avctx->time_base.num)
++        return s->avctx->time_base;
++    return v4l2_timebase;
+ }
+ 
+ static inline void v4l2_set_pts(V4L2Buffer *out, int64_t pts)

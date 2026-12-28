@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: UDPSendToFailed <udpsendtofailed@gmail.com>
+Date: Sun, 27 Dec 2026 14:25:00 +0100
+Subject: [PATCH] plasma-mobile.service: set XDG_VTNR to numeric VT index
+
+According to the XDG/systemd-logind specification, XDG_VTNR holds the
+numeric virtual terminal number ("1"), not the device name ("tty1").
+Passing "tty1" prevents logind from matching the active VT cleanly and
+breaks DRM master acquisition on startup.
+
+Signed-off-by: UDPSendToFailed <udpsendtofailed@gmail.com>
+---
+ plasma-mobile.service | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/plasma-mobile.service b/plasma-mobile.service
+index 1111111..2222222 100644
+--- a/plasma-mobile.service
++++ b/plasma-mobile.service
+@@ -31,7 +31,7 @@ ConditionPathExists=/dev/tty0
+ [Service]
+ Environment=LANG=C.UTF-8
+ Environment=XDG_SEAT=seat0
+-Environment=XDG_VTNR=tty1
++Environment=XDG_VTNR=1
+ ExecStart=/usr/bin/startplasmamobile
+ TimeoutStartSec=30
+ User=1000
+-- 
+2.47.0

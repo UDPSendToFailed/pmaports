@@ -1,0 +1,55 @@
+From a5537f106013f3bb04c9326b5e93e0e64603dd2c Mon Sep 17 00:00:00 2001
+From: UDPSendToFailed <udpsendtofailed@gmail.com>
+Date: Sun, 27 Dec 2026 01:11:10 +0100
+Subject: [PATCH 1/8] freedreno/a5xx: use per-level tile mode in texture and
+ restore emits
+
+fd5_emit_textures() and emit_mem2gmem_surf() read layout.tile_mode
+directly instead of calling fd_resource_tile_mode(..., level). When a
+resource has levels that fall back to linear layout via
+fdl_level_linear() (width < FDL_LINEAR_FALLBACK_THRESHOLD), hardware is
+programmed with the wrong tile mode under FD_MESA_DEBUG=ttile.
+
+Use fd_resource_tile_mode() with the view first_level in fd5_emit.c and
+psurf->level in fd5_gmem.c, matching fd5_blitter.c and emit_mrt().
+
+Signed-off-by: UDPSendToFailed <udpsendtofailed@gmail.com>
+---
+ src/gallium/drivers/freedreno/a5xx/fd5_emit.c | 6 ++++--
+ src/gallium/drivers/freedreno/a5xx/fd5_gmem.c | 3 ++-
+ 2 files changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_emit.c b/src/gallium/drivers/freedreno/a5xx/fd5_emit.c
+index cfb398251d3..3313b6a279c 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_emit.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_emit.c
+@@ -356,8 +356,10 @@ emit_textures(struct fd_context *ctx, struct fd_ringbuffer *ring,
+                              : &dummy_view;
+          enum a5xx_tile_mode tile_mode = TILE5_LINEAR;
+ 
+-         if (view->base.texture)
+-            tile_mode = fd_resource(view->base.texture)->layout.tile_mode;
++         if (view->base.texture) {
++            unsigned lvl = fd_sampler_first_level(&view->base);
++            tile_mode = fd_resource_tile_mode(view->base.texture, lvl);
++         }
+ 
+          OUT_RING(ring,
+                   view->texconst0 | A5XX_TEX_CONST_0_TILE_MODE(tile_mode));
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c b/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
+index 2326efa48f5..a2c19540647 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
+@@ -513,7 +513,8 @@ emit_mem2gmem_surf(struct fd_batch *batch, uint32_t base,
+       OUT_PKT4(ring, REG_A5XX_RB_MRT_BUF_INFO(0), 5);
+       OUT_RING(ring,
+                A5XX_RB_MRT_BUF_INFO_COLOR_FORMAT(format) |
+-                  A5XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(rsc->layout.tile_mode) |
++                  A5XX_RB_MRT_BUF_INFO_COLOR_TILE_MODE(
++                     fd_resource_tile_mode(psurf->texture, psurf->level)) |
+                   A5XX_RB_MRT_BUF_INFO_COLOR_SWAP(WZYX));
+       OUT_RING(ring, A5XX_RB_MRT_PITCH(fd_resource_pitch(rsc, psurf->level)));
+       OUT_RING(ring, A5XX_RB_MRT_ARRAY_PITCH(fd_resource_layer_stride(rsc, psurf->level)));
+-- 
+2.53.0
+

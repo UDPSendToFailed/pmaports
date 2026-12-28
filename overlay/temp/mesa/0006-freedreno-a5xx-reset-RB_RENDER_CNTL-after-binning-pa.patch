@@ -1,0 +1,94 @@
+From c161fa2ccc48b016e58a981956c34dadc00cf9a3 Mon Sep 17 00:00:00 2001
+From: UDPSendToFailed <udpsendtofailed@gmail.com>
+Date: Sun, 27 Dec 2026 02:35:23 +0100
+Subject: [PATCH 6/8] freedreno/a5xx: reset RB_RENDER_CNTL after binning pass
+ before tile[0]
+
+In fd5_emit_tile_init(), emit_binning_pass() executes batch->binning,
+which programs RB_RENDER_CNTL with BINNING_PASS | DISABLE_COLOR_PIPE
+and FLAG_MRTS=0. Unlike a6xx (fd6_gmem.cc update_render_cntl(..., false)),
+a5xx did not restore RB_RENDER_CNTL/GRAS_SC_CNTL before entering the tile
+loop, leaving tile[0]'s mem2gmem restore running with FLAG_MRTS=0.
+
+With snake-binning enabled (default), tile[0] is (nbins_x - 1, 0), which
+corrupted the top-right tile of UBWC surfaces (and moved to (0, 0) under
+FD_MESA_DEBUG=gmem,nosbin). Confirmed on A506:
+- 1920x1136 AR24 UBWC (b1=1, b2=1):
+  - gmem:        DIFF px=16384 bbox=(1792,0)-(1919,127)
+  - gmem,nosbin: DIFF px=32768 bbox=(0,0)-(255,127)
+  - gmem,nobin:  EXACT
+- 1200x1920 XR24 UBWC (b1=1, b2=1):
+  - gmem:        DIFF px=10752 bbox=(1152,0)-(1199,223)
+
+Factor fd5_emit_render_cntl_ring() out of fd5_emit_render_cntl() and emit
+the non-binning RB_RENDER_CNTL/GRAS_SC_CNTL state on batch->gmem in
+fd5_emit_tile_init() right after fd5_set_render_mode(GMEM).
+
+Signed-off-by: UDPSendToFailed <udpsendtofailed@gmail.com>
+---
+ src/gallium/drivers/freedreno/a5xx/fd5_emit.h | 16 +++++++++++-----
+ src/gallium/drivers/freedreno/a5xx/fd5_gmem.c |  6 ++++++
+ 2 files changed, 17 insertions(+), 5 deletions(-)
+
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_emit.h b/src/gallium/drivers/freedreno/a5xx/fd5_emit.h
+index bc1253dabbb..feacbe77313 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_emit.h
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_emit.h
+@@ -151,11 +151,10 @@ fd5_hbb(const struct fd_screen *screen)
+ }
+ 
+ static inline void
+-fd5_emit_render_cntl(struct fd_context *ctx, bool blit, bool binning) assert_dt
++fd5_emit_render_cntl_ring(struct fd_context *ctx, struct fd_ringbuffer *ring,
++                          const struct pipe_framebuffer_state *pfb,
++                          bool blit, bool binning) assert_dt
+ {
+-   struct fd_ringbuffer *ring =
+-      binning ? ctx->batch->binning : ctx->batch->draw;
+-
+    /* TODO eventually this partially depends on the pfb state, ie.
+     * which of the cbuf(s)/zsbuf has an UBWC flag buffer.. that part
+     * we could probably cache and just regenerate if framebuffer
+@@ -166,7 +165,6 @@ fd5_emit_render_cntl(struct fd_context *ctx, bool blit, bool binning) assert_dt
+     */
+    uint32_t flag_mrts = 0;
+    if (!binning) {
+-      struct pipe_framebuffer_state *pfb = &ctx->framebuffer;
+       for (unsigned i = 0; i < pfb->nr_cbufs; i++) {
+          if (pfb->cbufs[i].texture &&
+              fd_resource_ubwc_enabled(fd_resource(pfb->cbufs[i].texture),
+@@ -191,6 +189,14 @@ fd5_emit_render_cntl(struct fd_context *ctx, bool blit, bool binning) assert_dt
+                      COND(samples_passed, A5XX_GRAS_SC_CNTL_SAMPLES_PASSED));
+ }
+ 
++static inline void
++fd5_emit_render_cntl(struct fd_context *ctx, bool blit, bool binning) assert_dt
++{
++   struct fd_ringbuffer *ring =
++      binning ? ctx->batch->binning : ctx->batch->draw;
++   fd5_emit_render_cntl_ring(ctx, ring, &ctx->framebuffer, blit, binning);
++}
++
+ static inline void
+ fd5_emit_lrz_flush(struct fd_batch *batch, struct fd_ringbuffer *ring)
+ {
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c b/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
+index 7a36bf4cda3..619c5074a0b 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_gmem.c
+@@ -487,6 +487,12 @@ fd5_emit_tile_init(struct fd_batch *batch) assert_dt
+ 
+    fd5_set_render_mode(batch->ctx, ring, GMEM);
+ 
++   /* Reset RB_RENDER_CNTL / GRAS_SC_CNTL after binning (and before tile[0]
++    * mem2gmem), so FLAG_MRTS matches the current framebuffer rather than
++    * staying cleared from the binning pass or stale from a prior batch.
++    */
++   fd5_emit_render_cntl_ring(ctx, ring, pfb, false, false);
++
+    if (!batch->nondraw)
+       emit_common_init(batch);
+ 
+-- 
+2.53.0
+

@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""On-demand QMI LOC (QRTR) to NMEA-0183 Unix socket bridge for GeoClue.
+
+Opens a QMI LOC session only while at least one client is connected to the
+Unix socket, and sends Stop immediately when the last client disconnects so
+the GNSS receiver stays powered down when idle.
+"""
+
+import errno
+import logging
+import os
+import selectors
+import signal
+import socket
+import struct
+import sys
+import time
+
+AF_QIPCRTR = 42
+QRTR_PORT_CTRL = 0xFFFFFFFE
+QRTR_TYPE_NEW_SERVER = 4
+QRTR_TYPE_NEW_LOOKUP = 10
+
+QMI_SVC_LOC = 16
+QMI_LOC_REG_EVENTS = 0x0021
+QMI_LOC_START = 0x0022
+QMI_LOC_STOP = 0x0023
+QMI_LOC_EVENT_NMEA = 0x0026
+QMI_LOC_SET_NMEA_TYPES = 0x003E
+
+NMEA_TYPES_DEFAULT = 0x0F  # gga | rmc | gsv | gsa
+EVENT_MASK_NMEA = 0x04
+SESSION_ID = 1
+
+SOCK_PATH = os.environ.get("QMI_GNSS_SOCKET", "/run/qmi-gnss/nmea.sock")
+RETRY_SECS = 5.0
+
+log = logging.getLogger("qmi-gnss-bridge")
+
+
+def qmi_tlv(tag: int, payload: bytes) -> bytes:
+    return struct.pack("<BH", tag, len(payload)) + payload
+
+
+def qmi_pkt(tx: int, msg_id: int, tlvs: bytes = b"") -> bytes:
+    return struct.pack("<BHHH", 0x00, tx, msg_id, len(tlvs)) + tlvs
+
+
+def parse_tlvs(buf: bytes) -> dict[int, bytes]:
+    out: dict[int, bytes] = {}
+    i = 0
+    while i + 3 <= len(buf):
+        tag, length = struct.unpack_from("<BH", buf, i)
+        i += 3
+        if i + length > len(buf):
+            break
+        out[tag] = buf[i : i + length]
+        i += length
+    return out
+
+
+def lookup_loc_endpoint(timeout: float = 2.0) -> tuple[int, int] | None:
+    """Resolve QMI LOC (service 16) node/port via QRTR control port."""
+    ctrl = socket.socket(AF_QIPCRTR, socket.SOCK_DGRAM)
+    try:
+        ctrl.settimeout(timeout)
+        pkt = struct.pack("<IIIII", QRTR_TYPE_NEW_LOOKUP, QMI_SVC_LOC, 0, 0, 0)
+        ctrl.sendto(pkt, (1, QRTR_PORT_CTRL))
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            rem = max(0.05, deadline - time.monotonic())
+            ctrl.settimeout(rem)
+            try:
+                data = ctrl.recv(256)
+            except TimeoutError:
+                break
+            if len(data) < 20:
+                continue
+            cmd, svc, _inst, node, port = struct.unpack_from("<IIIII", data, 0)
+            if cmd != QRTR_TYPE_NEW_SERVER:
+                continue
+            if svc == 0:
+                break
+            if svc == QMI_SVC_LOC:
+                return (node, port)
+        return None
+    except OSError as exc:
+        log.warning("QRTR lookup failed: %s", exc)
+        return None
+    finally:
+        ctrl.close()
+
+
+class GnssBridge:
+    def __init__(self, sock_path: str) -> None:
+        self.sock_path = sock_path
+        self.sel = selectors.DefaultSelector()
+        self.clients: set[socket.socket] = set()
+        self.qmi_sock: socket.socket | None = None
+        self.tx = 1
+        self.next_retry = 0.0
+        self.running = True
+
+        if os.path.exists(sock_path):
+            os.unlink(sock_path)
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(sock_path)
+        os.chmod(sock_path, 0o660)
+        self.server.listen(8)
+        self.server.setblocking(False)
+        self.sel.register(self.server, selectors.EVENT_READ, data="server")
+
+    def _next_tx(self) -> int:
+        val = self.tx
+        self.tx = (self.tx + 1) & 0xFFFF or 1
+        return val
+
+    def start_qmi(self) -> None:
+        if self.qmi_sock is not None:
+            return
+        ep = lookup_loc_endpoint()
+        if ep is None:
+            log.warning("QMI LOC service not available; retrying in %.0fs", RETRY_SECS)
+            self.next_retry = time.monotonic() + RETRY_SECS
+            return
+        node, port = ep
+        try:
+            qs = socket.socket(AF_QIPCRTR, socket.SOCK_DGRAM)
+            qs.connect((node, port))
+            qs.setblocking(False)
+            qs.send(qmi_pkt(self._next_tx(), QMI_LOC_SET_NMEA_TYPES,
+                            qmi_tlv(0x01, struct.pack("<I", NMEA_TYPES_DEFAULT))))
+            qs.send(qmi_pkt(self._next_tx(), QMI_LOC_REG_EVENTS,
+                            qmi_tlv(0x01, struct.pack("<Q", EVENT_MASK_NMEA))))
+            start_tlvs = (
+                qmi_tlv(0x01, struct.pack("<B", SESSION_ID))
+                + qmi_tlv(0x10, struct.pack("<I", 1))     # periodic recurrence
+                + qmi_tlv(0x12, struct.pack("<I", 1))     # intermediate reports
+                + qmi_tlv(0x13, struct.pack("<I", 1000))  # 1 Hz
+            )
+            qs.send(qmi_pkt(self._next_tx(), QMI_LOC_START, start_tlvs))
+            self.qmi_sock = qs
+            self.sel.register(qs, selectors.EVENT_READ, data="qmi")
+            log.info("Started QMI LOC session on qrtr://%d:%d", node, port)
+        except OSError as exc:
+            log.warning("Failed to start QMI LOC session: %s", exc)
+            self.next_retry = time.monotonic() + RETRY_SECS
+
+    def stop_qmi(self) -> None:
+        qs = self.qmi_sock
+        if qs is None:
+            return
+        self.qmi_sock = None
+        try:
+            self.sel.unregister(qs)
+        except KeyError:
+            pass
+        try:
+            qs.send(qmi_pkt(self._next_tx(), QMI_LOC_STOP,
+                            qmi_tlv(0x01, struct.pack("<B", SESSION_ID))))
+        except OSError:
+            pass
+        qs.close()
+        log.info("Stopped QMI LOC session")
+
+    def drop_client(self, conn: socket.socket) -> None:
+        if conn not in self.clients:
+            return
+        self.clients.discard(conn)
+        try:
+            self.sel.unregister(conn)
+        except KeyError:
+            pass
+        conn.close()
+        if not self.clients:
+            self.stop_qmi()
+
+    def broadcast(self, payload: bytes) -> None:
+        dead: list[socket.socket] = []
+        for conn in self.clients:
+            try:
+                conn.sendall(payload)
+            except OSError:
+                dead.append(conn)
+        for conn in dead:
+            self.drop_client(conn)
+
+    def handle_qmi(self) -> None:
+        qs = self.qmi_sock
+        if qs is None:
+            return
+        try:
+            pkt = qs.recv(4096)
+        except OSError as exc:
+            if exc.errno in (errno.EAGAIN, errno.EWOULDBLOCK):
+                return
+            log.warning("QMI recv error: %s", exc)
+            self.stop_qmi()
+            self.next_retry = time.monotonic() + RETRY_SECS
+            return
+        if len(pkt) < 7:
+            return
+        ctl, _tx, msg_id, tlen = struct.unpack_from("<BHHH", pkt, 0)
+        tlvs = parse_tlvs(pkt[7 : 7 + tlen])
+        if ctl == 0x04 and msg_id == QMI_LOC_EVENT_NMEA and 0x01 in tlvs:
+            sentence = tlvs[0x01].decode("ascii", errors="ignore").strip()
+            if sentence.startswith("$"):
+                self.broadcast((sentence + "\r\n").encode("ascii"))
+        elif ctl == 0x02:
+            res = tlvs.get(0x02, b"")
+            if len(res) >= 4:
+                result, err = struct.unpack_from("<HH", res, 0)
+                if result != 0:
+                    log.warning("QMI LOC rsp msg=0x%04x result=%u err=%u",
+                                msg_id, result, err)
+
+    def handle_accept(self) -> None:
+        try:
+            conn, _ = self.server.accept()
+        except OSError:
+            return
+        conn.setblocking(False)
+        self.clients.add(conn)
+        self.sel.register(conn, selectors.EVENT_READ, data="client")
+        if self.qmi_sock is None:
+            self.start_qmi()
+
+    def handle_client(self, conn: socket.socket) -> None:
+        try:
+            data = conn.recv(256)
+        except OSError:
+            self.drop_client(conn)
+            return
+        if not data:
+            self.drop_client(conn)
+
+    def run(self) -> None:
+        while self.running:
+            timeout = 1.0
+            if self.clients and self.qmi_sock is None:
+                rem = self.next_retry - time.monotonic()
+                if rem <= 0:
+                    self.start_qmi()
+                else:
+                    timeout = min(timeout, rem)
+            for key, _ in self.sel.select(timeout):
+                if key.data == "server":
+                    self.handle_accept()
+                elif key.data == "qmi":
+                    self.handle_qmi()
+                elif key.data == "client":
+                    self.handle_client(key.fileobj)
+
+    def close(self) -> None:
+        self.stop_qmi()
+        for conn in list(self.clients):
+            self.drop_client(conn)
+        try:
+            self.sel.unregister(self.server)
+        except KeyError:
+            pass
+        self.server.close()
+        self.sel.close()
+        if os.path.exists(self.sock_path):
+            os.unlink(self.sock_path)
+
+
+def main() -> int:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(levelname)s: %(message)s",
+        stream=sys.stderr,
+    )
+    bridge = GnssBridge(SOCK_PATH)
+
+    def _stop(_sig: int, _frame: object) -> None:
+        bridge.running = False
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    log.info("Listening on %s", SOCK_PATH)
+    try:
+        bridge.run()
+    finally:
+        bridge.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

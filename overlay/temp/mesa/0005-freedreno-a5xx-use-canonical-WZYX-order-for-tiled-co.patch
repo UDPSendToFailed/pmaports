@@ -1,0 +1,176 @@
+From bb6b56b810288499a7b77703aa6347cf3e90bfc2 Mon Sep 17 00:00:00 2001
+From: UDPSendToFailed <udpsendtofailed@gmail.com>
+Date: Sun, 27 Dec 2026 02:03:08 +0100
+Subject: [PATCH 5/8] freedreno/a5xx: use canonical WZYX order for tiled color
+ formats
+
+On a5xx, tiled (TILE5_3) and UBWC color surfaces always store channels in
+canonical WZYX (R,G,B,A) order in memory, matching fd6_pipe2swap() and dpu1
+mdp_format.c (where ARGB8888/XRGB8888 UBWC share ABGR8888/XBGR8888 channel
+order). Previously, BGRA surfaces rendered identically to ABGR in UBWC and
+TILE5_3 memory, yet:
+
+- fd5_tex_swiz() still composed the linear format's desc->swizzle (Z,Y,X,W),
+  swapping R and B when sampling tiled/UBWC BGRA/BGRX textures.
+- fd5_blitter.c emit_blit() forced both sswap and dswap to WZYX whenever
+  either side was tiled, omitting the format swap on the linear side during
+  tiled <-> linear 2D blits.
+
+Pass whether the sampled level is tiled into fd5_tex_swiz() so tiled color
+formats with non-WZYX linear swap use identity swizzle while preserving
+alpha-less masking and X24S8_UINT handling. In emit_blit(), force WZYX only
+on the tiled side(s) and keep fd5_pipe2swap() on any linear side.
+
+Verified empirically on A506:
+- AR24/AB24 UBWC clear produced identical compressed bytes
+  ([207, 56, 3, 248, 15], meta [19, 19, 19, 19]); XR24/XB24 likewise
+  ([207, 56, 3, 8, 0]).
+- Prior to this fix, GL_BGRA_EXT FBO clears read back [76, 51, 26, 255]
+  instead of [26, 51, 76, 255] under both noubwc,ttile and UBWC.
+
+Signed-off-by: UDPSendToFailed <udpsendtofailed@gmail.com>
+---
+ .../drivers/freedreno/a5xx/fd5_blitter.c      | 16 ++++++------
+ .../drivers/freedreno/a5xx/fd5_format.c       | 25 ++++++++++++++++---
+ .../drivers/freedreno/a5xx/fd5_format.h       |  2 +-
+ .../drivers/freedreno/a5xx/fd5_image.c        |  5 ++--
+ .../drivers/freedreno/a5xx/fd5_texture.c      | 11 ++++++--
+ 5 files changed, 44 insertions(+), 15 deletions(-)
+
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_blitter.c b/src/gallium/drivers/freedreno/a5xx/fd5_blitter.c
+index 87638c2a8fd..1cd6c2cee17 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_blitter.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_blitter.c
+@@ -365,15 +365,17 @@ emit_blit(struct fd_ringbuffer *ring, const struct pipe_blit_info *info)
+    spitch = fd_resource_pitch(src, info->src.level);
+    dpitch = fd_resource_pitch(dst, info->dst.level);
+ 
+-   /* if dtile, then dswap ignored by hw, and likewise if stile then sswap
+-    * ignored by hw.. but in this case we have already rejected the blit
+-    * if src and dst formats differ, so juse use WZYX for both src and
+-    * dst swap mode (so we don't change component order)
++   /* Hardware ignores COLOR_SWAP for tiled surfaces (TILE5_3 / UBWC) and
++    * stores color channels in canonical WZYX (R,G,B,A) order.  Keep the
++    * format swap on any linear side so tiled <-> linear blits preserve
++    * component order.
+     */
+-   if (stile || dtile) {
++   if (stile || dtile)
+       assert(ok_format_pair(info->src.format, info->dst.format));
+-      sswap = dswap = WZYX;
+-   }
++   if (stile)
++      sswap = WZYX;
++   if (dtile)
++      dswap = WZYX;
+ 
+    sx1 = sbox->x;
+    sy1 = sbox->y;
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_format.c b/src/gallium/drivers/freedreno/a5xx/fd5_format.c
+index e29dd251a9b..63eab7b39cf 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_format.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_format.c
+@@ -418,10 +418,16 @@ tex_swiz(unsigned swiz)
+ }
+ 
+ uint32_t
+-fd5_tex_swiz(enum pipe_format format, unsigned swizzle_r, unsigned swizzle_g,
+-             unsigned swizzle_b, unsigned swizzle_a)
++fd5_tex_swiz(enum pipe_format format, bool tiled, unsigned swizzle_r,
++             unsigned swizzle_g, unsigned swizzle_b, unsigned swizzle_a)
+ {
+    const struct util_format_description *desc = util_format_description(format);
++   unsigned char fswiz[4] = {
++      desc->swizzle[0],
++      desc->swizzle[1],
++      desc->swizzle[2],
++      desc->swizzle[3],
++   };
+    unsigned char swiz[4] = {
+       swizzle_r,
+       swizzle_g,
+@@ -429,7 +435,20 @@ fd5_tex_swiz(enum pipe_format format, unsigned swizzle_r, unsigned swizzle_g,
+       swizzle_a,
+    }, rswiz[4];
+ 
+-   util_format_compose_swizzles(desc->swizzle, swiz, rswiz);
++   /* Tiled (TILE5_3 / UBWC) color surfaces store channels in canonical WZYX
++    * (R,G,B,A) order regardless of the linear format's byte order, matching
++    * fd6_pipe2swap() and dpu1 mdp_format.c.  Keep X24S8_UINT and alpha-less
++    * channel masking intact.
++    */
++   if (tiled && format != PIPE_FORMAT_X24S8_UINT &&
++       fd5_pipe2swap(format) != WZYX) {
++      fswiz[0] = PIPE_SWIZZLE_X;
++      fswiz[1] = PIPE_SWIZZLE_Y;
++      fswiz[2] = PIPE_SWIZZLE_Z;
++      fswiz[3] = util_format_has_alpha(format) ? PIPE_SWIZZLE_W : PIPE_SWIZZLE_1;
++   }
++
++   util_format_compose_swizzles(fswiz, swiz, rswiz);
+ 
+    return A5XX_TEX_CONST_0_SWIZ_X(tex_swiz(rswiz[0])) |
+           A5XX_TEX_CONST_0_SWIZ_Y(tex_swiz(rswiz[1])) |
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_format.h b/src/gallium/drivers/freedreno/a5xx/fd5_format.h
+index 3f17d86e2be..cde9736350c 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_format.h
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_format.h
+@@ -19,7 +19,7 @@ enum a5xx_color_fmt fd5_pipe2color(enum pipe_format format);
+ enum a3xx_color_swap fd5_pipe2swap(enum pipe_format format);
+ enum a5xx_depth_format fd5_pipe2depth(enum pipe_format format);
+ 
+-uint32_t fd5_tex_swiz(enum pipe_format format, unsigned swizzle_r,
++uint32_t fd5_tex_swiz(enum pipe_format format, bool tiled, unsigned swizzle_r,
+                       unsigned swizzle_g, unsigned swizzle_b,
+                       unsigned swizzle_a);
+ 
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_image.c b/src/gallium/drivers/freedreno/a5xx/fd5_image.c
+index 61dae7adf44..586da6e3832 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_image.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_image.c
+@@ -132,8 +132,9 @@ emit_image_tex(struct fd_ringbuffer *ring, unsigned slot, struct fd5_image *img,
+    OUT_RING(ring, CP_LOAD_STATE4_2_EXT_SRC_ADDR_HI(0));
+ 
+    OUT_RING(ring, A5XX_TEX_CONST_0_FMT(img->fmt) |
+-                     fd5_tex_swiz(img->pfmt, PIPE_SWIZZLE_X, PIPE_SWIZZLE_Y,
+-                                  PIPE_SWIZZLE_Z, PIPE_SWIZZLE_W) |
++                     fd5_tex_swiz(img->pfmt, false, PIPE_SWIZZLE_X,
++                                  PIPE_SWIZZLE_Y, PIPE_SWIZZLE_Z,
++                                  PIPE_SWIZZLE_W) |
+                      COND(img->srgb, A5XX_TEX_CONST_0_SRGB));
+    OUT_RING(ring, A5XX_TEX_CONST_1_WIDTH(img->width) |
+                      A5XX_TEX_CONST_1_HEIGHT(img->height));
+diff --git a/src/gallium/drivers/freedreno/a5xx/fd5_texture.c b/src/gallium/drivers/freedreno/a5xx/fd5_texture.c
+index 8ac56c2d2c8..a1ea1715b76 100644
+--- a/src/gallium/drivers/freedreno/a5xx/fd5_texture.c
++++ b/src/gallium/drivers/freedreno/a5xx/fd5_texture.c
+@@ -114,7 +114,7 @@ fd5_sampler_view_create(struct pipe_context *pctx, struct pipe_resource *prsc,
+    struct fd5_pipe_sampler_view *so = CALLOC_STRUCT(fd5_pipe_sampler_view);
+    struct fd_resource *rsc = fd_resource(prsc);
+    enum pipe_format format = cso->format;
+-   unsigned lvl, layers = 0;
++   unsigned layers = 0;
+ 
+    if (!so)
+       return NULL;
+@@ -130,9 +130,16 @@ fd5_sampler_view_create(struct pipe_context *pctx, struct pipe_resource *prsc,
+    so->base.reference.count = 1;
+    so->base.context = pctx;
+ 
++   unsigned lvl = 0;
++   bool tiled = false;
++   if (cso->target != PIPE_BUFFER) {
++      lvl = fd_sampler_first_level(cso);
++      tiled = fd_resource_tile_mode(&rsc->b.b, lvl) != TILE5_LINEAR;
++   }
++
+    so->texconst0 = A5XX_TEX_CONST_0_FMT(fd5_pipe2tex(format)) |
+                    A5XX_TEX_CONST_0_SAMPLES(fd_msaa_samples(prsc->nr_samples)) |
+-                   fd5_tex_swiz(format, cso->swizzle_r, cso->swizzle_g,
++                   fd5_tex_swiz(format, tiled, cso->swizzle_r, cso->swizzle_g,
+                                 cso->swizzle_b, cso->swizzle_a);
+ 
+    /* NOTE: since we sample z24s8 using 8888_UINT format, the swizzle
+-- 
+2.53.0
+
