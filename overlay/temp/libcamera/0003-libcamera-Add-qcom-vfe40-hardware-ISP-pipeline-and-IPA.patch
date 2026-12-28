@@ -1,0 +1,2562 @@
+--- a/include/libcamera/ipa/meson.build
++++ b/include/libcamera/ipa/meson.build
+@@ -65,6 +65,7 @@
+ pipeline_ipa_mojom_mapping = {
+     'ipu3': 'ipu3.mojom',
+     'mali-c55': 'mali-c55.mojom',
++    'qcom-vfe40': 'qcom-vfe40.mojom',
+     'rkisp1': 'rkisp1.mojom',
+     'rpi/pisp': 'raspberrypi.mojom',
+     'rpi/vc4': 'raspberrypi.mojom',
+--- a/include/libcamera/ipa/qcom-vfe40.mojom
++++ b/include/libcamera/ipa/qcom-vfe40.mojom
+@@ -0,0 +1,37 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++
++module ipa.qcom_vfe40;
++
++import "include/libcamera/ipa/core.mojom";
++
++struct IPAConfigInfo {
++	libcamera.IPACameraSensorInfo sensorInfo;
++	libcamera.ControlInfoMap sensorControls;
++	libcamera.ControlInfoMap lensControls;
++	bool hasLens;
++};
++
++interface IPAQcomVfe40Interface {
++	init(libcamera.IPASettings settings, IPAConfigInfo configInfo)
++		=> (int32 ret, libcamera.ControlInfoMap ipaControls);
++	start() => (int32 ret);
++	stop();
++
++	configure(IPAConfigInfo configInfo)
++		=> (int32 ret, libcamera.ControlInfoMap ipaControls);
++
++	mapBuffers(array<libcamera.IPABuffer> buffers, bool readOnly);
++	unmapBuffers(array<libcamera.IPABuffer> buffers);
++
++	[async] queueRequest(uint32 request, libcamera.ControlList reqControls);
++	[async] fillParams(uint32 request, uint32 bufferId);
++	[async] processStats(uint32 request, uint32 bufferId,
++			     libcamera.ControlList sensorControls);
++};
++
++interface IPAQcomVfe40EventInterface {
++	paramsComputed(uint32 request, uint32 bytesused);
++	statsProcessed(uint32 request, libcamera.ControlList metadata);
++	setSensorControls(libcamera.ControlList sensorControls);
++	setLensControls(libcamera.ControlList lensControls);
++};
+--- a/include/linux/media/qcom/camss-vfe40-isp.h
++++ b/include/linux/media/qcom/camss-vfe40-isp.h
+@@ -0,0 +1,315 @@
++/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
++/*
++ * Qualcomm CAMSS VFE40 extensible ISP parameters and statistics ABI
++ *
++ * Reuses the generic V4L2 extensible ISP buffer/block framing defined in
++ * <linux/media/v4l2-isp.h> (struct v4l2_isp_buffer, struct v4l2_isp_block_header).
++ */
++
++#ifndef _UAPI_QCOM_CAMSS_VFE40_ISP_H_
++#define _UAPI_QCOM_CAMSS_VFE40_ISP_H_
++
++#include <linux/media/v4l2-isp.h>
++#include <linux/types.h>
++#include <linux/videodev2.h>
++
++#define V4L2_META_FMT_QCOM_VFE40_PARAMS	v4l2_fourcc('Q', 'V', '4', 'P')
++#define V4L2_META_FMT_QCOM_VFE40_STATS	v4l2_fourcc('Q', 'V', '4', 'S')
++
++#define CAMSS_VFE40_LIN_KNEE_POINTS	8
++#define CAMSS_VFE40_LIN_SEGMENTS	9
++#define CAMSS_VFE40_MESH_H_VERTICES	13
++#define CAMSS_VFE40_MESH_V_VERTICES	10
++#define CAMSS_VFE40_MESH_TABLE_SIZE	(CAMSS_VFE40_MESH_H_VERTICES * \
++					 CAMSS_VFE40_MESH_V_VERTICES)
++#define CAMSS_VFE40_DEMOSAIC_CLASSIFIERS	18
++#define CAMSS_VFE40_ABF2_WORDS		45
++#define CAMSS_VFE40_GAMMA_ENTRIES	64
++#define CAMSS_VFE40_BF_MAX_ROIS		281
++#define CAMSS_VFE40_BF_ENTRY_U64S	4
++#define CAMSS_VFE40_BF_DATA_WORDS	(CAMSS_VFE40_BF_MAX_ROIS * \
++					 CAMSS_VFE40_BF_ENTRY_U64S * 2)
++#define CAMSS_VFE40_BF_FIR_COEFFS	13
++
++#define CAMSS_VFE40_BG_MAX_H_NUM	64
++#define CAMSS_VFE40_BG_MAX_V_NUM	48
++#define CAMSS_VFE40_BG_WORDS_PER_RGN	6
++#define CAMSS_VFE40_BG_DATA_WORDS	(CAMSS_VFE40_BG_MAX_H_NUM * \
++					 CAMSS_VFE40_BG_MAX_V_NUM * \
++					 CAMSS_VFE40_BG_WORDS_PER_RGN)
++
++#define CAMSS_VFE40_BHIST_BINS		256
++#define CAMSS_VFE40_BHIST_CHANNELS	4
++#define CAMSS_VFE40_BHIST_DATA_WORDS	(CAMSS_VFE40_BHIST_BINS * \
++					 CAMSS_VFE40_BHIST_CHANNELS)
++
++enum camss_vfe40_param_block_type {
++	CAMSS_VFE40_PARAM_BLK_LINEARIZATION = 0,
++	CAMSS_VFE40_PARAM_BLK_MESH_ROLLOFF,
++	CAMSS_VFE40_PARAM_BLK_BPC,
++	CAMSS_VFE40_PARAM_BLK_BCC,
++	CAMSS_VFE40_PARAM_BLK_DEMOSAIC,
++	CAMSS_VFE40_PARAM_BLK_WB,
++	CAMSS_VFE40_PARAM_BLK_CCM,
++	CAMSS_VFE40_PARAM_BLK_GAMMA,
++	CAMSS_VFE40_PARAM_BLK_CHROMA_ENHAN,
++	CAMSS_VFE40_PARAM_BLK_STATS_BG_CFG,
++	CAMSS_VFE40_PARAM_BLK_STATS_BF_CFG,
++	CAMSS_VFE40_PARAM_BLK_STATS_BHIST_CFG,
++	CAMSS_VFE40_PARAM_BLK_ABF,
++	CAMSS_VFE40_PARAM_BLK_MAX
++};
++
++enum camss_vfe40_stats_block_type {
++	CAMSS_VFE40_STATS_BLK_BG = 0,
++	CAMSS_VFE40_STATS_BLK_BF,
++	CAMSS_VFE40_STATS_BLK_BHIST,
++	CAMSS_VFE40_STATS_BLK_MAX
++};
++
++/* Channel order for linearization: 0=R, 1=Gr, 2=Gb, 3=B */
++struct camss_vfe40_linearization_cfg {
++	__u16 kp[4][CAMSS_VFE40_LIN_KNEE_POINTS];
++	__u16 base[4][CAMSS_VFE40_LIN_SEGMENTS];
++	__u32 delta[4][CAMSS_VFE40_LIN_SEGMENTS];
++} __attribute__((aligned(8)));
++
++struct camss_vfe40_linearization_blk {
++	struct v4l2_isp_block_header header;
++	struct camss_vfe40_linearization_cfg cfg;
++} __attribute__((aligned(8)));
++
++/* 13x10 mesh lens shading correction gains in U13Q10 (1.0 = 1024) */
++struct camss_vfe40_mesh_rolloff_cfg {
++	__u16 r[CAMSS_VFE40_MESH_TABLE_SIZE];
++	__u16 gr[CAMSS_VFE40_MESH_TABLE_SIZE];
++	__u16 gb[CAMSS_VFE40_MESH_TABLE_SIZE];
++	__u16 b[CAMSS_VFE40_MESH_TABLE_SIZE];
++	__u16 pixel_offset;
++	__u16 reserved;
++} __attribute__((aligned(8)));
++
++struct camss_vfe40_mesh_rolloff_blk {
++	struct v4l2_isp_block_header header;
++	struct camss_vfe40_mesh_rolloff_cfg cfg;
++} __attribute__((aligned(8)));
++
++/* Shared layout for DBPC40 (0x444) and DBCC40 (0x454) */
++struct camss_vfe40_bpcc_cfg {
++	__u8 fmin_threshold;
++	__u8 fmax_threshold;
++	__u16 gain;
++	__u16 r_offset_lo;
++	__u16 r_offset_hi;
++	__u16 gr_offset_lo;
++	__u16 gr_offset_hi;
++	__u16 gb_offset_lo;
++	__u16 gb_offset_hi;
++	__u16 b_offset_lo;
++	__u16 b_offset_hi;
++	__u16 reserved;
++} __attribute__((aligned(8)));
++
++struct camss_vfe40_bpcc_blk {
++	struct v4l2_isp_block_header header;
++	struct camss_vfe40_bpcc_cfg cfg;
++} __attribute__((aligned(8)));
++
++struct camss_vfe40_demosaic_cfg {
++	__u16 rg_gain;
++	__u16 bg_gain;
++	__u16 gr_gain;
++	__u16 gb_gain;
++	__u32 classifiers[CAMSS_VFE40_DEMOSAIC_CLASSIFIERS];
++	__u8 bl;
++	__u8 bu;
++	__u16 gain;
++	__u16 dblu;
++	__u16 a;
++	__u16 gain_offset;
++	__u16 reserved;
++} __attribute__((aligned(8)));
++
++struct camss_vfe40_demosaic_blk {
++	struct v4l2_isp_block_header header;
++	struct camss_vfe40_demosaic_cfg cfg;
++} __attribute__((aligned(8)));
++
++/* White balance gains in U9Q7 (1.0 = 128) */
++struct camss_vfe40_wb_cfg {
++	__u16 wb_g;
++	__u16 wb_b;
++	__u16 wb_r;
++	__u16 reserved;
++} __attribute__((aligned(8)));
++
++struct camss_vfe40_wb_blk {
++	struct v4l2_isp_block_header header;
++	struct camss_vfe40_wb_cfg cfg;
++} __attribute__((aligned(8)));
++
++/* 3x3 CCM in RGB row-major order, S12Q7 (q_factor=0) .. S12Q10 (q_factor=3) */
++struct camss_vfe40_ccm_cfg {
++	__s16 matrix[3][3];
++	__s16 offset[3];
++	__u8 q_factor;
++	__u8 reserved[7];
++} __attribute__((aligned(8)));
++
++struct camss_vfe40_ccm_blk {
++	struct v4l2_isp_block_header header;
++	struct camss_vfe40_ccm_cfg cfg;
++} __attribute__((aligned(8)));
++
++/* 64-entry 8-bit gamma LUT per channel: 0=G, 1=B, 2=R */
++struct camss_vfe40_gamma_cfg {
++	__u8 lut[3][CAMSS_VFE40_GAMMA_ENTRIES];
++} __attribute__((aligned(8)));
++
++struct camss_vfe40_gamma_blk {
++	struct v4l2_isp_block_header header;
++	struct camss_vfe40_gamma_cfg cfg;
++} __attribute__((aligned(8)));
++
++/* RGB-to-YCbCr / chroma enhance coefficients in S12Q8 (1.0 = 256) */
++struct camss_vfe40_chroma_enhan_cfg {
++	__s16 y_coeff[3];
++	__u8 y_offset;
++	__u8 reserved;
++	__s16 ap;
++	__s16 am;
++	__s16 bp;
++	__s16 bm;
++	__s16 cp;
++	__s16 cm;
++	__s16 dp;
++	__s16 dm;
++	__s16 kcb;
++	__s16 kcr;
++	__u32 pad;
++} __attribute__((aligned(8)));
++
++struct camss_vfe40_chroma_enhan_blk {
++	struct v4l2_isp_block_header header;
++	struct camss_vfe40_chroma_enhan_cfg cfg;
++} __attribute__((aligned(8)));
++
++struct camss_vfe40_stats_bg_cfg {
++	__u16 h_offset;
++	__u16 v_offset;
++	__u16 rgn_width;
++	__u16 rgn_height;
++	__u8 h_num;
++	__u8 v_num;
++	__u8 r_max;
++	__u8 gr_max;
++	__u8 b_max;
++	__u8 gb_max;
++	__u16 reserved;
++} __attribute__((aligned(8)));
++
++struct camss_vfe40_stats_bg_cfg_blk {
++	struct v4l2_isp_block_header header;
++	struct camss_vfe40_stats_bg_cfg cfg;
++} __attribute__((aligned(8)));
++
++/* BAF41 (MSM8953 hybrid ISP42) AF statistics ROI & H1 FIR filter config */
++struct camss_vfe40_stats_bf_cfg {
++	__u16 h_offset;
++	__u16 v_offset;
++	__u16 rgn_width;
++	__u16 rgn_height;
++	__u8 h_num;
++	__u8 v_num;
++	__u16 h1_threshold;
++	__u16 h1_gain;
++	__s8 h1_fir[CAMSS_VFE40_BF_FIR_COEFFS];
++	__u8 reserved[5];
++} __attribute__((aligned(8)));
++
++struct camss_vfe40_stats_bf_cfg_blk {
++	struct v4l2_isp_block_header header;
++	struct camss_vfe40_stats_bf_cfg cfg;
++} __attribute__((aligned(8)));
++
++struct camss_vfe40_stats_bhist_cfg {
++	__u16 h_offset;
++	__u16 v_offset;
++	__u16 h_num;
++	__u16 v_num;
++} __attribute__((aligned(8)));
++
++struct camss_vfe40_stats_bhist_cfg_blk {
++	struct v4l2_isp_block_header header;
++	struct camss_vfe40_stats_bhist_cfg cfg;
++} __attribute__((aligned(8)));
++
++/* Statistics output blocks */
++struct camss_vfe40_stats_bg_blk {
++	struct v4l2_isp_block_header header;
++	__u16 h_num;
++	__u16 v_num;
++	__u16 rgn_width;
++	__u16 rgn_height;
++	__u32 data[CAMSS_VFE40_BG_DATA_WORDS];
++} __attribute__((aligned(8)));
++
++/*
++ * BAF41 raw output: 4 x u64 per ROI (isp_pipeline42_parser_bf_stats layout):
++ *   q[0]: bit 63 sel, bits [61:39] h1_cnt, bits [36:0] h1_sum
++ *   q[1]: bits [39:0] h1_sharp
++ *   q[2]: bits [61:39] v_cnt, bits [36:0] v_sum
++ *   q[3]: bits [39:0] v_sharp
++ */
++struct camss_vfe40_stats_bf_blk {
++	struct v4l2_isp_block_header header;
++	__u16 num_rois;
++	__u16 h_num;
++	__u16 v_num;
++	__u16 reserved;
++	__u32 data[CAMSS_VFE40_BF_DATA_WORDS];
++} __attribute__((aligned(8)));
++
++struct camss_vfe40_stats_bhist_blk {
++	struct v4l2_isp_block_header header;
++	__u32 num_bins;
++	__u32 reserved;
++	__u32 data[CAMSS_VFE40_BHIST_DATA_WORDS];
++} __attribute__((aligned(8)));
++
++struct camss_vfe40_abf_cfg {
++	__u32 regs[CAMSS_VFE40_ABF2_WORDS];
++	__u32 reserved;
++} __attribute__((aligned(8)));
++
++struct camss_vfe40_abf_blk {
++	struct v4l2_isp_block_header header;
++	struct camss_vfe40_abf_cfg cfg;
++} __attribute__((aligned(8)));
++
++#define CAMSS_VFE40_PARAMS_MAX_DATA_SIZE (			\
++	sizeof(struct camss_vfe40_linearization_blk) +		\
++	sizeof(struct camss_vfe40_mesh_rolloff_blk) +		\
++	sizeof(struct camss_vfe40_bpcc_blk) * 2 +		\
++	sizeof(struct camss_vfe40_abf_blk) +			\
++	sizeof(struct camss_vfe40_demosaic_blk) +		\
++	sizeof(struct camss_vfe40_wb_blk) +			\
++	sizeof(struct camss_vfe40_ccm_blk) +			\
++	sizeof(struct camss_vfe40_gamma_blk) +			\
++	sizeof(struct camss_vfe40_chroma_enhan_blk) +		\
++	sizeof(struct camss_vfe40_stats_bg_cfg_blk) +		\
++	sizeof(struct camss_vfe40_stats_bf_cfg_blk) +		\
++	sizeof(struct camss_vfe40_stats_bhist_cfg_blk))
++
++#define CAMSS_VFE40_PARAMS_MAX_BUF_SIZE				\
++	(sizeof(struct v4l2_isp_buffer) + CAMSS_VFE40_PARAMS_MAX_DATA_SIZE)
++
++#define CAMSS_VFE40_STATS_MAX_DATA_SIZE (			\
++	sizeof(struct camss_vfe40_stats_bg_blk) +		\
++	sizeof(struct camss_vfe40_stats_bf_blk) +		\
++	sizeof(struct camss_vfe40_stats_bhist_blk))
++
++#define CAMSS_VFE40_STATS_MAX_BUF_SIZE				\
++	(sizeof(struct v4l2_isp_buffer) + CAMSS_VFE40_STATS_MAX_DATA_SIZE)
++
++#endif /* _UAPI_QCOM_CAMSS_VFE40_ISP_H_ */
+--- a/meson.build
++++ b/meson.build
+@@ -218,6 +218,7 @@
+     'imx8-isi':     arch_arm,
+     'ipu3':         arch_x86,
+     'mali-c55':     arch_arm,
++    'qcom-vfe40':   arch_arm,
+     'rkisp1':       arch_arm,
+     'rpi/pisp':     arch_arm,
+     'rpi/vc4':      arch_arm,
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -48,8 +48,8 @@
+ 
+ option('ipas',
+         type : 'array',
+-        choices : ['ipu3', 'mali-c55', 'rkisp1', 'rpi/pisp', 'rpi/vc4',
+-                   'softisp', 'vimc'],
++        choices : ['ipu3', 'mali-c55', 'qcom-vfe40', 'rkisp1', 'rpi/pisp',
++                   'rpi/vc4', 'softisp', 'vimc'],
+         description : 'Select which IPA modules to build')
+ 
+ option('lc-compliance',
+@@ -81,6 +81,7 @@
+             'imx8-isi',
+             'ipu3',
+             'mali-c55',
++            'qcom-vfe40',
+             'rkisp1',
+             'rpi/pisp',
+             'rpi/vc4',
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -887,6 +887,32 @@
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("ov13858", CameraSensorHelperOv13858)
+ 
++class CameraSensorHelperS5k4h5yc : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperS5k4h5yc()
++	{
++		/* From Chromatix 0x0309 chromatix_L knee point 0 (256 / 4096). */
++		blackLevel_ = 4096;
++		/* Linear gain code = round(gain * 32), range 32..512 (1x..16x). */
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5k4h5yc", CameraSensorHelperS5k4h5yc)
++
++class CameraSensorHelperS5k5e3yx : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperS5k5e3yx()
++	{
++		/* From Chromatix 0x0309 chromatix_L knee point 0 (254 / 4096). */
++		blackLevel_ = 4064;
++		/* Linear gain code = round(gain * 32), range 32..512 (1x..16x). */
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5k5e3yx", CameraSensorHelperS5k5e3yx)
++
+ class CameraSensorHelperVd55g1 : public CameraSensorHelper
+ {
+ public:
+--- a/src/ipa/meson.build
++++ b/src/ipa/meson.build
+@@ -27,6 +27,7 @@
+ supported_ipas = {
+     'ipu3':       'ipu3',
+     'mali-c55':   'mali-c55',
++    'qcom-vfe40': 'qcom-vfe40',
+     'rkisp1':     'rkisp1',
+     'rpi/pisp':   'rpi/pisp',
+     'rpi/vc4':    'rpi/vc4',
+--- a/src/ipa/qcom-vfe40/data/meson.build
++++ b/src/ipa/qcom-vfe40/data/meson.build
+@@ -0,0 +1,9 @@
++# SPDX-License-Identifier: CC0-1.0
++
++conf_files = files([
++    's5k4h5yc.yaml',
++    's5k5e3yx.yaml',
++])
++
++install_data(conf_files,
++             install_dir : ipa_data_dir / 'qcom-vfe40')
+--- a/src/ipa/qcom-vfe40/data/s5k4h5yc.yaml
++++ b/src/ipa/qcom-vfe40/data/s5k4h5yc.yaml
+@@ -0,0 +1,55 @@
++# SPDX-License-Identifier: CC0-1.0
++%YAML 1.1
++---
++version: 1
++sensor: s5k4h5yc
++cfa: GRBG
++rotation: 270
++orientation: back
++default_lsc: D65
++bpc:
++  fmin: 56
++  fmax: 70
++  gain: 128
++  offset: 25
++linearization:
++  black_level_12b: [256, 256, 256, 256]
++  kp: [[256, 735, 1215, 1695, 2175, 2655, 3135, 3615], [256, 735, 1215, 1695, 2175, 2655, 3135, 3615], [256, 735, 1215, 1695, 2175, 2655, 3135, 3615], [256, 735, 1215, 1695, 2175, 2655, 3135, 3615]]
++  base: [[0, 0, 479, 959, 1439, 1919, 2399, 2879, 3359], [0, 0, 479, 959, 1439, 1919, 2399, 2879, 3359], [0, 0, 479, 959, 1439, 1919, 2399, 2879, 3359], [0, 0, 479, 959, 1439, 1919, 2399, 2879, 3359]]
++  delta_q9: [[0, 512, 512, 512, 512, 512, 512, 512, 785], [0, 512, 512, 512, 512, 512, 512, 512, 785], [0, 512, 512, 512, 512, 512, 512, 512, 785], [0, 512, 512, 512, 512, 512, 512, 512, 785]]
++gamma:
++  default: [2, 15, 28, 41, 56, 68, 79, 89, 100, 109, 117, 125, 132, 139, 146, 152, 157, 161, 166, 170, 175, 179, 183, 186, 189, 193, 196, 198, 201, 204, 207, 210, 212, 215, 218, 221, 223, 225, 227, 229, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 253, 254, 255]
++  lowlight: [0, 14, 34, 52, 66, 77, 88, 97, 106, 114, 121, 128, 134, 140, 145, 150, 155, 160, 164, 169, 173, 177, 180, 184, 187, 190, 193, 196, 199, 202, 205, 207, 210, 212, 214, 217, 219, 220, 222, 224, 226, 227, 229, 231, 232, 234, 235, 237, 238, 240, 241, 242, 244, 245, 246, 248, 249, 251, 252, 253, 255, 255, 255, 255]
++  outdoor: [0, 15, 29, 44, 58, 70, 81, 91, 101, 109, 118, 125, 133, 139, 146, 152, 158, 163, 168, 173, 177, 181, 185, 189, 193, 196, 199, 202, 205, 208, 211, 213, 216, 218, 220, 222, 224, 226, 228, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254]
++ccm_q7:
++  TL84: [[186, -71, 13], [-37, 170, -5], [6, -89, 211]]
++  D50: [[216, -84, -5], [-34, 189, -26], [4, -73, 197]]
++  D65: [[208, -74, -6], [-13, 171, -30], [15, -88, 200]]
++  A: [[229, -107, 6], [-26, 148, 7], [-4, -93, 225]]
++  H: [[259, -130, 0], [-38, 149, 17], [-28, -103, 259]]
++  outdoor: [[223, -105, 10], [-25, 168, -14], [8, -85, 205]]
++lsc_13x10_q10:
++  TL84:
++    r: [2739, 2307, 2070, 1909, 1787, 1715, 1713, 1756, 1854, 2006, 2206, 2520, 3031, 2372, 2096, 1892, 1711, 1577, 1491, 1461, 1519, 1639, 1803, 2020, 2284, 2661, 2166, 1943, 1713, 1511, 1371, 1282, 1257, 1309, 1434, 1610, 1845, 2109, 2394, 2049, 1831, 1579, 1368, 1214, 1127, 1106, 1155, 1282, 1476, 1717, 1994, 2260, 2014, 1771, 1522, 1300, 1147, 1066, 1046, 1096, 1217, 1398, 1652, 1944, 2204, 2004, 1772, 1519, 1297, 1139, 1064, 1044, 1094, 1213, 1394, 1649, 1933, 2195, 2057, 1821, 1570, 1355, 1203, 1118, 1097, 1150, 1270, 1462, 1706, 1988, 2274, 2177, 1946, 1699, 1489, 1343, 1256, 1238, 1293, 1416, 1598, 1839, 2114, 2408, 2385, 2096, 1876, 1687, 1548, 1466, 1438, 1492, 1610, 1800, 2014, 2290, 2682, 2714, 2304, 2073, 1903, 1755, 1684, 1675, 1732, 1842, 2000, 2229, 2547, 3043]
++    gr: [2604, 2242, 2035, 1865, 1762, 1694, 1673, 1719, 1823, 1968, 2143, 2408, 2834, 2341, 2093, 1875, 1687, 1549, 1468, 1448, 1502, 1618, 1786, 1996, 2228, 2544, 2183, 1955, 1707, 1498, 1350, 1267, 1245, 1296, 1419, 1598, 1837, 2094, 2342, 2089, 1849, 1582, 1359, 1206, 1119, 1103, 1153, 1275, 1463, 1711, 1998, 2258, 2054, 1800, 1521, 1288, 1137, 1058, 1037, 1090, 1208, 1391, 1652, 1948, 2214, 2057, 1801, 1519, 1283, 1130, 1056, 1036, 1085, 1203, 1386, 1650, 1941, 2218, 2110, 1848, 1564, 1342, 1193, 1110, 1087, 1139, 1257, 1452, 1702, 1999, 2267, 2187, 1953, 1679, 1468, 1330, 1240, 1218, 1276, 1395, 1574, 1826, 2096, 2372, 2335, 2070, 1852, 1658, 1518, 1435, 1413, 1465, 1587, 1759, 1986, 2248, 2577, 2536, 2241, 2039, 1851, 1729, 1655, 1626, 1688, 1793, 1946, 2157, 2443, 2840]
++    gb: [2628, 2274, 2065, 1927, 1807, 1741, 1728, 1769, 1872, 1994, 2178, 2441, 2840, 2330, 2082, 1885, 1705, 1575, 1495, 1468, 1522, 1637, 1801, 2003, 2227, 2561, 2139, 1927, 1702, 1504, 1364, 1276, 1250, 1304, 1430, 1602, 1827, 2073, 2327, 2038, 1812, 1564, 1355, 1205, 1123, 1097, 1153, 1275, 1461, 1699, 1962, 2207, 1988, 1756, 1501, 1286, 1136, 1057, 1040, 1089, 1207, 1390, 1633, 1904, 2167, 1982, 1751, 1491, 1277, 1128, 1056, 1038, 1085, 1199, 1383, 1622, 1904, 2169, 2033, 1805, 1547, 1331, 1188, 1105, 1087, 1137, 1253, 1440, 1679, 1954, 2229, 2123, 1906, 1661, 1462, 1328, 1241, 1223, 1275, 1391, 1569, 1804, 2070, 2345, 2317, 2042, 1843, 1663, 1530, 1446, 1426, 1476, 1592, 1761, 1980, 2232, 2571, 2557, 2240, 2033, 1875, 1755, 1677, 1658, 1710, 1815, 1969, 2159, 2447, 2870]
++    b: [2590, 2232, 2023, 1882, 1777, 1712, 1702, 1746, 1829, 1969, 2148, 2416, 2823, 2291, 2054, 1852, 1677, 1551, 1479, 1461, 1514, 1615, 1775, 1984, 2203, 2528, 2127, 1924, 1692, 1487, 1351, 1271, 1245, 1307, 1421, 1597, 1821, 2065, 2309, 2036, 1814, 1562, 1351, 1210, 1128, 1106, 1159, 1275, 1451, 1695, 1969, 2205, 2016, 1774, 1503, 1283, 1141, 1064, 1044, 1096, 1210, 1387, 1636, 1911, 2169, 2009, 1770, 1499, 1282, 1131, 1060, 1044, 1093, 1204, 1380, 1629, 1911, 2164, 2040, 1815, 1544, 1327, 1189, 1107, 1090, 1145, 1255, 1431, 1677, 1956, 2212, 2119, 1905, 1653, 1460, 1325, 1242, 1220, 1276, 1385, 1551, 1785, 2056, 2314, 2268, 2026, 1823, 1655, 1515, 1437, 1415, 1469, 1574, 1737, 1947, 2204, 2535, 2519, 2197, 2006, 1849, 1723, 1652, 1623, 1680, 1781, 1919, 2130, 2421, 2842]
++  A:
++    r: [2714, 2289, 2059, 1913, 1774, 1711, 1718, 1775, 1903, 2091, 2320, 2646, 3136, 2372, 2114, 1896, 1699, 1565, 1482, 1466, 1538, 1685, 1885, 2135, 2417, 2801, 2204, 1972, 1721, 1504, 1354, 1268, 1247, 1315, 1465, 1683, 1954, 2259, 2556, 2101, 1864, 1587, 1359, 1198, 1111, 1099, 1161, 1305, 1523, 1816, 2141, 2439, 2066, 1804, 1526, 1288, 1133, 1051, 1036, 1100, 1240, 1454, 1751, 2083, 2394, 2063, 1808, 1524, 1284, 1128, 1049, 1034, 1096, 1237, 1457, 1747, 2082, 2402, 2108, 1860, 1579, 1342, 1190, 1105, 1090, 1157, 1297, 1519, 1817, 2147, 2453, 2231, 1972, 1714, 1486, 1338, 1251, 1239, 1304, 1453, 1664, 1953, 2277, 2599, 2422, 2128, 1892, 1686, 1545, 1464, 1447, 1521, 1660, 1877, 2140, 2454, 2832, 2709, 2313, 2079, 1916, 1772, 1696, 1689, 1759, 1901, 2089, 2340, 2680, 3185]
++    gr: [2574, 2209, 1989, 1834, 1726, 1662, 1669, 1728, 1847, 2007, 2214, 2520, 2981, 2300, 2052, 1836, 1648, 1522, 1451, 1439, 1505, 1634, 1831, 2055, 2318, 2653, 2161, 1934, 1681, 1474, 1333, 1255, 1235, 1300, 1441, 1647, 1899, 2176, 2461, 2084, 1829, 1556, 1335, 1189, 1109, 1097, 1162, 1300, 1501, 1778, 2087, 2364, 2051, 1787, 1505, 1274, 1125, 1049, 1039, 1099, 1229, 1436, 1718, 2032, 2335, 2055, 1789, 1502, 1269, 1119, 1048, 1039, 1097, 1228, 1431, 1717, 2036, 2335, 2100, 1842, 1558, 1323, 1176, 1100, 1092, 1156, 1286, 1495, 1772, 2097, 2387, 2181, 1935, 1673, 1461, 1321, 1239, 1229, 1294, 1427, 1635, 1902, 2208, 2503, 2333, 2057, 1841, 1648, 1510, 1434, 1419, 1487, 1622, 1823, 2068, 2360, 2698, 2549, 2219, 2015, 1839, 1717, 1652, 1634, 1708, 1831, 2010, 2246, 2565, 2983]
++    gb: [2543, 2190, 1993, 1848, 1744, 1692, 1687, 1739, 1854, 2015, 2197, 2488, 2885, 2254, 2022, 1827, 1655, 1535, 1459, 1448, 1515, 1645, 1827, 2038, 2285, 2631, 2116, 1893, 1670, 1478, 1337, 1254, 1240, 1306, 1444, 1644, 1878, 2141, 2421, 2029, 1790, 1546, 1340, 1192, 1110, 1093, 1161, 1299, 1501, 1753, 2030, 2305, 1993, 1750, 1495, 1275, 1126, 1050, 1036, 1100, 1233, 1433, 1701, 1995, 2280, 1998, 1755, 1489, 1270, 1121, 1046, 1035, 1095, 1228, 1428, 1691, 1991, 2275, 2044, 1799, 1539, 1322, 1180, 1101, 1090, 1152, 1283, 1488, 1753, 2040, 2331, 2125, 1894, 1655, 1453, 1317, 1237, 1221, 1288, 1422, 1618, 1868, 2149, 2440, 2282, 2021, 1821, 1640, 1509, 1432, 1415, 1484, 1617, 1805, 2035, 2308, 2651, 2515, 2194, 1996, 1842, 1715, 1653, 1635, 1706, 1830, 1993, 2208, 2507, 2937]
++    b: [2442, 2076, 1866, 1742, 1655, 1612, 1613, 1672, 1772, 1912, 2109, 2429, 2888, 2164, 1911, 1727, 1577, 1471, 1415, 1405, 1468, 1582, 1738, 1953, 2206, 2571, 2020, 1805, 1596, 1421, 1298, 1232, 1225, 1283, 1407, 1579, 1809, 2053, 2349, 1937, 1722, 1490, 1294, 1168, 1102, 1087, 1150, 1270, 1455, 1694, 1957, 2231, 1906, 1684, 1441, 1242, 1112, 1045, 1040, 1098, 1212, 1398, 1642, 1928, 2187, 1913, 1694, 1440, 1237, 1105, 1046, 1038, 1091, 1211, 1394, 1641, 1922, 2197, 1949, 1739, 1491, 1291, 1163, 1095, 1084, 1143, 1262, 1441, 1689, 1967, 2227, 2035, 1809, 1585, 1405, 1291, 1217, 1213, 1268, 1385, 1562, 1792, 2066, 2357, 2188, 1918, 1730, 1570, 1455, 1396, 1378, 1443, 1554, 1727, 1936, 2217, 2570, 2439, 2090, 1894, 1746, 1642, 1589, 1575, 1639, 1757, 1894, 2113, 2412, 2914]
++  D65:
++    r: [2675, 2261, 2039, 1900, 1777, 1715, 1700, 1746, 1844, 1998, 2200, 2500, 2989, 2349, 2087, 1886, 1710, 1579, 1495, 1474, 1527, 1648, 1816, 2027, 2283, 2655, 2129, 1922, 1705, 1507, 1365, 1280, 1255, 1307, 1431, 1616, 1842, 2101, 2381, 2023, 1812, 1580, 1367, 1218, 1133, 1112, 1159, 1284, 1474, 1724, 1997, 2262, 1977, 1761, 1509, 1298, 1147, 1066, 1045, 1095, 1217, 1405, 1653, 1935, 2198, 1971, 1751, 1505, 1289, 1136, 1061, 1039, 1091, 1210, 1402, 1644, 1926, 2188, 2029, 1801, 1560, 1351, 1202, 1113, 1098, 1153, 1276, 1463, 1710, 1989, 2260, 2120, 1903, 1673, 1471, 1329, 1246, 1226, 1279, 1401, 1581, 1821, 2099, 2383, 2327, 2059, 1851, 1668, 1536, 1459, 1431, 1490, 1608, 1783, 2005, 2281, 2662, 2635, 2239, 2012, 1856, 1731, 1658, 1645, 1701, 1809, 1967, 2188, 2504, 2982]
++    gr: [2596, 2247, 2035, 1888, 1771, 1700, 1691, 1732, 1833, 1988, 2172, 2447, 2876, 2328, 2095, 1889, 1702, 1570, 1494, 1470, 1523, 1637, 1811, 2020, 2258, 2584, 2169, 1953, 1715, 1506, 1362, 1277, 1253, 1310, 1435, 1617, 1855, 2106, 2366, 2090, 1852, 1588, 1372, 1218, 1130, 1109, 1169, 1292, 1484, 1738, 2020, 2272, 2052, 1806, 1528, 1299, 1145, 1062, 1046, 1096, 1218, 1411, 1668, 1963, 2237, 2057, 1798, 1522, 1287, 1136, 1058, 1043, 1091, 1210, 1398, 1664, 1961, 2236, 2109, 1859, 1577, 1350, 1201, 1116, 1097, 1154, 1274, 1463, 1726, 2033, 2279, 2167, 1935, 1683, 1476, 1332, 1244, 1225, 1278, 1402, 1582, 1832, 2110, 2375, 2327, 2073, 1864, 1671, 1531, 1451, 1428, 1484, 1603, 1779, 2012, 2275, 2587, 2537, 2220, 2016, 1849, 1720, 1650, 1629, 1682, 1789, 1945, 2166, 2447, 2856]
++    gb: [2603, 2254, 2056, 1917, 1813, 1745, 1730, 1779, 1876, 2010, 2180, 2458, 2863, 2307, 2079, 1888, 1719, 1594, 1515, 1492, 1544, 1662, 1827, 2023, 2245, 2569, 2116, 1921, 1703, 1512, 1372, 1286, 1261, 1319, 1444, 1622, 1845, 2081, 2339, 2033, 1806, 1577, 1369, 1218, 1135, 1113, 1172, 1296, 1477, 1719, 1978, 2231, 1969, 1755, 1511, 1296, 1146, 1065, 1043, 1099, 1218, 1404, 1650, 1922, 2171, 1972, 1747, 1499, 1284, 1135, 1058, 1039, 1093, 1210, 1395, 1641, 1909, 2180, 2041, 1805, 1558, 1344, 1200, 1119, 1099, 1153, 1273, 1459, 1706, 1975, 2224, 2111, 1887, 1661, 1468, 1330, 1246, 1228, 1281, 1400, 1575, 1805, 2066, 2341, 2289, 2043, 1848, 1667, 1541, 1462, 1438, 1494, 1610, 1777, 1985, 2245, 2570, 2502, 2206, 2018, 1857, 1746, 1669, 1646, 1706, 1809, 1951, 2153, 2441, 2846]
++    b: [2523, 2198, 1998, 1857, 1759, 1696, 1684, 1729, 1826, 1959, 2130, 2408, 2834, 2267, 2034, 1845, 1674, 1547, 1478, 1457, 1511, 1623, 1781, 1980, 2209, 2533, 2092, 1892, 1670, 1475, 1349, 1266, 1249, 1297, 1415, 1585, 1810, 2054, 2300, 2019, 1795, 1554, 1343, 1204, 1128, 1112, 1164, 1277, 1462, 1695, 1960, 2217, 1964, 1748, 1490, 1278, 1136, 1065, 1048, 1098, 1206, 1384, 1630, 1906, 2158, 1979, 1745, 1482, 1268, 1126, 1059, 1043, 1090, 1201, 1377, 1621, 1903, 2165, 2030, 1790, 1533, 1327, 1186, 1110, 1094, 1147, 1259, 1436, 1673, 1959, 2207, 2084, 1873, 1630, 1440, 1311, 1232, 1214, 1262, 1373, 1540, 1775, 2040, 2299, 2245, 2003, 1812, 1637, 1501, 1432, 1413, 1460, 1569, 1732, 1946, 2200, 2518, 2452, 2151, 1968, 1814, 1693, 1627, 1606, 1658, 1763, 1898, 2099, 2384, 2789]
++  H:
++    r: [2714, 2289, 2059, 1913, 1774, 1711, 1718, 1775, 1903, 2091, 2320, 2646, 3136, 2372, 2114, 1896, 1699, 1565, 1482, 1466, 1538, 1685, 1885, 2135, 2417, 2801, 2204, 1972, 1721, 1504, 1354, 1268, 1247, 1315, 1465, 1683, 1954, 2259, 2556, 2101, 1864, 1587, 1359, 1198, 1111, 1099, 1161, 1305, 1523, 1816, 2141, 2439, 2066, 1804, 1526, 1288, 1133, 1051, 1036, 1100, 1240, 1454, 1751, 2083, 2394, 2063, 1808, 1524, 1284, 1128, 1049, 1034, 1096, 1237, 1457, 1747, 2082, 2402, 2108, 1860, 1579, 1342, 1190, 1105, 1090, 1157, 1297, 1519, 1817, 2147, 2453, 2231, 1972, 1714, 1486, 1338, 1251, 1239, 1304, 1453, 1664, 1953, 2277, 2599, 2422, 2128, 1892, 1686, 1545, 1464, 1447, 1521, 1660, 1877, 2140, 2454, 2832, 2709, 2313, 2079, 1916, 1772, 1696, 1689, 1759, 1901, 2089, 2340, 2680, 3185]
++    gr: [2574, 2209, 1989, 1834, 1726, 1662, 1669, 1728, 1847, 2007, 2214, 2520, 2981, 2300, 2052, 1836, 1648, 1522, 1451, 1439, 1505, 1634, 1831, 2055, 2318, 2653, 2161, 1934, 1681, 1474, 1333, 1255, 1235, 1300, 1441, 1647, 1899, 2176, 2461, 2084, 1829, 1556, 1335, 1189, 1109, 1097, 1162, 1300, 1501, 1778, 2087, 2364, 2051, 1787, 1505, 1274, 1125, 1049, 1039, 1099, 1229, 1436, 1718, 2032, 2335, 2055, 1789, 1502, 1269, 1119, 1048, 1039, 1097, 1228, 1431, 1717, 2036, 2335, 2100, 1842, 1558, 1323, 1176, 1100, 1092, 1156, 1286, 1495, 1772, 2097, 2387, 2181, 1935, 1673, 1461, 1321, 1239, 1229, 1294, 1427, 1635, 1902, 2208, 2503, 2333, 2057, 1841, 1648, 1510, 1434, 1419, 1487, 1622, 1823, 2068, 2360, 2698, 2549, 2219, 2015, 1839, 1717, 1652, 1634, 1708, 1831, 2010, 2246, 2565, 2983]
++    gb: [2543, 2190, 1993, 1848, 1744, 1692, 1687, 1739, 1854, 2015, 2197, 2488, 2885, 2254, 2022, 1827, 1655, 1535, 1459, 1448, 1515, 1645, 1827, 2038, 2285, 2631, 2116, 1893, 1670, 1478, 1337, 1254, 1240, 1306, 1444, 1644, 1878, 2141, 2421, 2029, 1790, 1546, 1340, 1192, 1110, 1093, 1161, 1299, 1501, 1753, 2030, 2305, 1993, 1750, 1495, 1275, 1126, 1050, 1036, 1100, 1233, 1433, 1701, 1995, 2280, 1998, 1755, 1489, 1270, 1121, 1046, 1035, 1095, 1228, 1428, 1691, 1991, 2275, 2044, 1799, 1539, 1322, 1180, 1101, 1090, 1152, 1283, 1488, 1753, 2040, 2331, 2125, 1894, 1655, 1453, 1317, 1237, 1221, 1288, 1422, 1618, 1868, 2149, 2440, 2282, 2021, 1821, 1640, 1509, 1432, 1415, 1484, 1617, 1805, 2035, 2308, 2651, 2515, 2194, 1996, 1842, 1715, 1653, 1635, 1706, 1830, 1993, 2208, 2507, 2937]
++    b: [2442, 2076, 1866, 1742, 1655, 1612, 1613, 1672, 1772, 1912, 2109, 2429, 2888, 2164, 1911, 1727, 1577, 1471, 1415, 1405, 1468, 1582, 1738, 1953, 2206, 2571, 2020, 1805, 1596, 1421, 1298, 1232, 1225, 1283, 1407, 1579, 1809, 2053, 2349, 1937, 1722, 1490, 1294, 1168, 1102, 1087, 1150, 1270, 1455, 1694, 1957, 2231, 1906, 1684, 1441, 1242, 1112, 1045, 1040, 1098, 1212, 1398, 1642, 1928, 2187, 1913, 1694, 1440, 1237, 1105, 1046, 1038, 1091, 1211, 1394, 1641, 1922, 2197, 1949, 1739, 1491, 1291, 1163, 1095, 1084, 1143, 1262, 1441, 1689, 1967, 2227, 2035, 1809, 1585, 1405, 1291, 1217, 1213, 1268, 1385, 1562, 1792, 2066, 2357, 2188, 1918, 1730, 1570, 1455, 1396, 1378, 1443, 1554, 1727, 1936, 2217, 2570, 2439, 2090, 1894, 1746, 1642, 1589, 1575, 1639, 1757, 1894, 2113, 2412, 2914]
++abf:
++  normal: [50331948, 20973776, 14286870, 67109888, 67109888, 67109888, 48956293, 32768654, 18612631, 7930068, 50, 0, 0, 0, 0, 50331848, 2256, 21495830, 33554944, 33554944, 33554944, 24445378, 16384327, 9306315, 3932266, 25, 0, 0, 0, 0, 50331848, 2256, 21495830, 33554944, 33554944, 33554944, 24445378, 16384327, 9306315, 3932266, 25, 0, 0, 0, 0]
++  lowlight: [29098384, 20973776, 10747922, 120129331, 115672851, 101910162, 78841198, 53937138, 32244361, 15139169, 1245305, 0, 0, 0, 0, 29098184, 2256, 21495826, 66716672, 64226286, 56624038, 43778820, 29950513, 17957225, 8388804, 720963, 0, 0, 0, 0, 29098184, 2256, 21495826, 66716672, 64226286, 56624038, 43778820, 29950513, 17957225, 8388804, 720963, 0, 0, 0, 0]
++...
+--- a/src/ipa/qcom-vfe40/data/s5k5e3yx.yaml
++++ b/src/ipa/qcom-vfe40/data/s5k5e3yx.yaml
+@@ -0,0 +1,40 @@
++# SPDX-License-Identifier: CC0-1.0
++%YAML 1.1
++---
++version: 1
++sensor: s5k5e3yx
++cfa: GRBG
++rotation: 90
++orientation: front
++default_lsc: TL84
++bpc:
++  fmin: 60
++  fmax: 70
++  gain: 128
++  offset: 25
++linearization:
++  black_level_12b: [254, 254, 254, 254]
++  kp: [[254, 733, 1213, 1693, 2173, 2653, 3133, 3613], [254, 733, 1213, 1693, 2173, 2653, 3133, 3613], [254, 733, 1213, 1693, 2173, 2653, 3133, 3613], [254, 733, 1213, 1693, 2173, 2653, 3133, 3613]]
++  base: [[0, 0, 479, 959, 1439, 1919, 2399, 2879, 3359], [0, 0, 479, 959, 1439, 1919, 2399, 2879, 3359], [0, 0, 479, 959, 1439, 1919, 2399, 2879, 3359], [0, 0, 479, 959, 1439, 1919, 2399, 2879, 3359]]
++  delta_q9: [[0, 512, 512, 512, 512, 512, 512, 512, 782], [0, 512, 512, 512, 512, 512, 512, 512, 782], [0, 512, 512, 512, 512, 512, 512, 512, 782], [0, 512, 512, 512, 512, 512, 512, 512, 782]]
++gamma:
++  default: [0, 8, 22, 40, 56, 71, 85, 100, 111, 120, 130, 138, 146, 154, 160, 166, 172, 177, 182, 186, 190, 194, 198, 202, 205, 208, 211, 214, 216, 218, 220, 222, 224, 226, 228, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 247, 248, 248, 249, 249, 250, 250, 251, 252, 253, 254]
++  lowlight: [0, 8, 22, 40, 56, 71, 85, 100, 111, 120, 130, 138, 146, 154, 160, 166, 172, 177, 182, 186, 190, 194, 198, 202, 205, 208, 211, 214, 216, 218, 220, 222, 224, 226, 228, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 247, 248, 248, 249, 249, 250, 250, 251, 252, 253, 254]
++  outdoor: [0, 8, 22, 40, 56, 71, 85, 100, 111, 120, 130, 138, 146, 154, 160, 166, 172, 177, 182, 186, 190, 194, 198, 202, 205, 208, 211, 214, 216, 218, 220, 222, 224, 226, 228, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245, 246, 247, 247, 248, 248, 249, 249, 250, 250, 251, 252, 253, 254]
++ccm_q7:
++  TL84: [[186, -71, 13], [-37, 170, -5], [6, -89, 211]]
++  D50: [[216, -84, -5], [-34, 189, -26], [4, -73, 197]]
++  D65: [[208, -74, -6], [-13, 171, -30], [15, -88, 200]]
++  A: [[229, -107, 6], [-26, 148, 7], [-4, -93, 225]]
++  H: [[259, -130, 0], [-38, 149, 17], [-28, -103, 259]]
++  outdoor: [[223, -105, 10], [-25, 168, -14], [8, -85, 205]]
++lsc_13x10_q10:
++  TL84:
++    r: [4540, 4285, 3692, 3042, 2631, 2399, 2305, 2382, 2604, 2994, 3623, 4217, 4471, 4446, 3779, 3006, 2423, 2064, 1855, 1776, 1843, 2041, 2385, 2945, 3696, 4365, 4150, 3243, 2494, 1971, 1646, 1456, 1387, 1447, 1624, 1937, 2440, 3157, 4036, 3753, 2854, 2162, 1674, 1380, 1209, 1148, 1201, 1360, 1648, 2115, 2776, 3636, 3536, 2670, 2007, 1538, 1261, 1103, 1047, 1094, 1241, 1513, 1961, 2595, 3416, 3502, 2641, 1982, 1519, 1242, 1089, 1034, 1080, 1224, 1493, 1936, 2564, 3381, 3645, 2762, 2088, 1617, 1327, 1165, 1105, 1155, 1307, 1583, 2037, 2680, 3523, 3977, 3078, 2359, 1858, 1548, 1370, 1303, 1359, 1526, 1822, 2300, 2983, 3830, 4264, 3552, 2794, 2244, 1907, 1711, 1636, 1697, 1882, 2204, 2726, 3435, 4118, 4294, 4024, 3398, 2780, 2398, 2178, 2095, 2166, 2373, 2733, 3316, 3915, 4246]
++    gr: [3619, 3320, 2863, 2404, 2128, 1970, 1905, 1954, 2097, 2354, 2788, 3236, 3510, 3483, 2940, 2392, 2000, 1760, 1616, 1559, 1602, 1734, 1959, 2329, 2853, 3382, 3246, 2567, 2053, 1705, 1482, 1344, 1291, 1333, 1457, 1668, 1996, 2479, 3126, 2958, 2301, 1834, 1503, 1296, 1166, 1118, 1156, 1272, 1474, 1783, 2221, 2834, 2801, 2176, 1727, 1406, 1207, 1087, 1043, 1076, 1185, 1379, 1681, 2100, 2676, 2778, 2154, 1708, 1391, 1192, 1076, 1033, 1065, 1172, 1364, 1665, 2081, 2656, 2878, 2233, 1777, 1459, 1253, 1132, 1085, 1122, 1233, 1428, 1732, 2160, 2762, 3117, 2444, 1953, 1619, 1406, 1279, 1229, 1269, 1386, 1588, 1903, 2363, 2994, 3333, 2764, 2232, 1867, 1644, 1511, 1458, 1499, 1623, 1835, 2178, 2672, 3207, 3393, 3106, 2638, 2208, 1959, 1813, 1757, 1802, 1936, 2170, 2574, 3022, 3327]
++    gb: [3628, 3325, 2866, 2410, 2136, 1981, 1913, 1960, 2098, 2352, 2783, 3228, 3491, 3478, 2937, 2393, 2003, 1765, 1621, 1563, 1605, 1735, 1955, 2322, 2840, 3355, 3224, 2558, 2051, 1706, 1484, 1347, 1293, 1333, 1455, 1663, 1987, 2462, 3094, 2930, 2291, 1831, 1503, 1296, 1167, 1119, 1155, 1269, 1468, 1773, 2202, 2798, 2771, 2165, 1724, 1405, 1207, 1087, 1043, 1074, 1180, 1371, 1668, 2080, 2640, 2745, 2142, 1704, 1389, 1191, 1075, 1032, 1063, 1167, 1356, 1651, 2059, 2616, 2846, 2221, 1773, 1457, 1252, 1132, 1084, 1119, 1228, 1419, 1718, 2139, 2722, 3087, 2433, 1950, 1619, 1407, 1280, 1229, 1267, 1383, 1581, 1890, 2343, 2953, 3317, 2757, 2231, 1869, 1647, 1515, 1460, 1499, 1621, 1828, 2167, 2653, 3172, 3393, 3104, 2637, 2213, 1965, 1821, 1765, 1806, 1936, 2166, 2563, 3005, 3312]
++    b: [3410, 3191, 2774, 2332, 2063, 1918, 1860, 1907, 2046, 2298, 2719, 3135, 3345, 3324, 2848, 2320, 1940, 1711, 1580, 1530, 1573, 1698, 1916, 2280, 2786, 3253, 3115, 2485, 1986, 1652, 1443, 1320, 1274, 1315, 1430, 1631, 1949, 2418, 3018, 2842, 2224, 1772, 1459, 1269, 1153, 1112, 1148, 1255, 1443, 1738, 2162, 2739, 2689, 2100, 1669, 1367, 1186, 1079, 1042, 1073, 1173, 1353, 1640, 2045, 2589, 2665, 2077, 1648, 1350, 1169, 1067, 1030, 1061, 1159, 1338, 1623, 2026, 2569, 2758, 2151, 1710, 1410, 1222, 1115, 1075, 1111, 1213, 1394, 1684, 2100, 2668, 2983, 2355, 1877, 1558, 1361, 1249, 1206, 1244, 1354, 1543, 1847, 2295, 2880, 3168, 2663, 2148, 1793, 1584, 1465, 1419, 1458, 1575, 1779, 2114, 2591, 3066, 3169, 2961, 2533, 2120, 1880, 1744, 1694, 1738, 1867, 2097, 2491, 2908, 3150]
++abf:
++  normal: [50331848, 20973776, 21495830, 33554944, 33554944, 33554944, 24445378, 16384327, 9306315, 3932266, 25, 0, 0, 0, 0, 50331848, 2256, 21495830, 33554944, 33554944, 33554944, 24445378, 16384327, 9306315, 3932266, 25, 0, 0, 0, 0, 50331848, 2256, 21495830, 33554944, 33554944, 33554944, 24445378, 16384327, 9306315, 3932266, 25, 0, 0, 0, 0]
++  lowlight: [29098184, 20973776, 21495826, 66716672, 64226286, 56624038, 43778820, 29950513, 17957225, 8388804, 720963, 0, 0, 0, 0, 29098184, 2256, 21495826, 46727885, 44958400, 39649934, 30671389, 20971913, 12517628, 5898377, 458799, 0, 0, 0, 0, 29098184, 2256, 21495826, 46727885, 44958400, 39649934, 30671389, 20971913, 12517628, 5898377, 458799, 0, 0, 0, 0]
++...
+--- a/src/ipa/qcom-vfe40/meson.build
++++ b/src/ipa/qcom-vfe40/meson.build
+@@ -0,0 +1,29 @@
++# SPDX-License-Identifier: CC0-1.0
++
++subdir('data')
++
++ipa_name = 'ipa_qcom_vfe40'
++
++qcom_vfe40_ipa_sources = files([
++    'qcom-vfe40.cpp',
++])
++
++mod = shared_module(ipa_name,
++                    qcom_vfe40_ipa_sources,
++                    name_prefix : '',
++                    include_directories : [ipa_includes, libipa_includes],
++                    dependencies : libcamera_private,
++                    link_with : libipa,
++                    install : true,
++                    install_dir : ipa_install_dir)
++
++if ipa_sign_module
++    custom_target(ipa_name + '.so.sign',
++                  input : mod,
++                  output : ipa_name + '.so.sign',
++                  command : [ipa_sign, ipa_priv_key, '@INPUT@', '@OUTPUT@'],
++                  install : false,
++                  build_by_default : true)
++endif
++
++ipa_names += ipa_name
+--- a/src/ipa/qcom-vfe40/params.h
++++ b/src/ipa/qcom-vfe40/params.h
+@@ -0,0 +1,83 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Qualcomm CAMSS VFE40 extensible ISP parameter block traits
++ */
++
++#pragma once
++
++#include <stdint.h>
++
++#include <linux/media/qcom/camss-vfe40-isp.h>
++#include <linux/videodev2.h>
++
++#include <libipa/v4l2_params.h>
++
++namespace libcamera {
++
++namespace ipa::qcom_vfe40 {
++
++enum class Vfe40Blocks : uint16_t {
++	Linearization,
++	MeshRolloff,
++	Bpc,
++	Bcc,
++	Demosaic,
++	Wb,
++	Ccm,
++	Gamma,
++	ChromaEnhan,
++	StatsBgCfg,
++	StatsBfCfg,
++	StatsBhistCfg,
++	Abf,
++};
++
++namespace details {
++
++template<Vfe40Blocks B>
++struct block_type {
++};
++
++#define VFE40_DEFINE_BLOCK_TYPE(id, cfgType, blkEnum)			\
++template<>								\
++struct block_type<Vfe40Blocks::id> {					\
++	using type = struct camss_vfe40_##cfgType;			\
++	static constexpr enum camss_vfe40_param_block_type blockType =	\
++		CAMSS_VFE40_PARAM_BLK_##blkEnum;			\
++}
++
++VFE40_DEFINE_BLOCK_TYPE(Linearization,	linearization_blk,	LINEARIZATION);
++VFE40_DEFINE_BLOCK_TYPE(MeshRolloff,	mesh_rolloff_blk,	MESH_ROLLOFF);
++VFE40_DEFINE_BLOCK_TYPE(Bpc,		bpcc_blk,		BPC);
++VFE40_DEFINE_BLOCK_TYPE(Bcc,		bpcc_blk,		BCC);
++VFE40_DEFINE_BLOCK_TYPE(Demosaic,	demosaic_blk,		DEMOSAIC);
++VFE40_DEFINE_BLOCK_TYPE(Wb,		wb_blk,			WB);
++VFE40_DEFINE_BLOCK_TYPE(Ccm,		ccm_blk,		CCM);
++VFE40_DEFINE_BLOCK_TYPE(Gamma,		gamma_blk,		GAMMA);
++VFE40_DEFINE_BLOCK_TYPE(ChromaEnhan,	chroma_enhan_blk,	CHROMA_ENHAN);
++VFE40_DEFINE_BLOCK_TYPE(StatsBgCfg,	stats_bg_cfg_blk,	STATS_BG_CFG);
++VFE40_DEFINE_BLOCK_TYPE(StatsBfCfg,	stats_bf_cfg_blk,	STATS_BF_CFG);
++VFE40_DEFINE_BLOCK_TYPE(StatsBhistCfg,	stats_bhist_cfg_blk,	STATS_BHIST_CFG);
++VFE40_DEFINE_BLOCK_TYPE(Abf,		abf_blk,		ABF);
++
++struct param_traits {
++	using id_type = Vfe40Blocks;
++
++	template<id_type Id>
++	using id_to_details = block_type<Id>;
++};
++
++} /* namespace details */
++
++class Vfe40Params : public V4L2Params<details::param_traits>
++{
++public:
++	Vfe40Params(std::span<uint8_t> data)
++		: V4L2Params(data, V4L2_ISP_PARAMS_VERSION_V1)
++	{
++	}
++};
++
++} /* namespace ipa::qcom_vfe40 */
++
++} /* namespace libcamera */
+--- a/src/ipa/qcom-vfe40/qcom-vfe40.cpp
++++ b/src/ipa/qcom-vfe40/qcom-vfe40.cpp
+@@ -0,0 +1,1080 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Qualcomm CAMSS VFE40 hardware ISP Image Processing Algorithms
++ *
++ * Drives VFE40/ISP42 hardware blocks (linearization, mesh_rolloff40 LSC,
++ * WB40, COLOR_CORRECT40 CCM, RGB_LUT40 gamma, chroma enhance) using
++ * Chromatix 0x0309-derived YAML tuning files, with closed-loop AE/AWB
++ * from BG stats and contrast-detect AF for dw9807 from BAF41 stats.
++ */
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <map>
++#include <memory>
++#include <span>
++#include <string>
++#include <string.h>
++#include <vector>
++
++#include <linux/media/qcom/camss-vfe40-isp.h>
++#include <linux/v4l2-controls.h>
++
++#include <libcamera/base/file.h>
++#include <libcamera/base/log.h>
++
++#include <libcamera/control_ids.h>
++#include <libcamera/controls.h>
++#include <libcamera/ipa/ipa_interface.h>
++#include <libcamera/ipa/ipa_module_info.h>
++#include <libcamera/ipa/qcom-vfe40_ipa_interface.h>
++
++#include "libcamera/internal/mapped_framebuffer.h"
++#include "libcamera/internal/yaml_parser.h"
++
++#include "libipa/camera_sensor_helper.h"
++
++#include "params.h"
++
++namespace libcamera {
++
++LOG_DEFINE_CATEGORY(IPAQcomVfe40)
++
++namespace ipa::qcom_vfe40 {
++
++namespace {
++
++constexpr double kTargetLuma = 46.0; /* ~18% linear gray in 8-bit pre-gamma BG stats */
++constexpr double kAwbSmooth = 0.20;
++constexpr double kAeGainStepUp = 0.35;
++constexpr double kAeGainStepDown = 0.55;
++constexpr double kAeDeadband = 0.08;
++constexpr double kAbfLowlightGainOn = 4.5;
++constexpr double kAbfLowlightGainOff = 3.5;
++
++/* Bounded, slew-limited contrast AF defaults for dw9807 */
++constexpr int32_t kAfDefaultFocus = 256;
++constexpr int32_t kAfMinScanPos = 64;
++constexpr int32_t kAfMaxScanPos = 704;
++constexpr int32_t kAfCoarseStep = 64;
++constexpr int32_t kAfFineStep = 16;
++constexpr int32_t kAfMaxSlewPerFrame = 24;
++constexpr int32_t kAfStartDelayFrames = 12;
++constexpr int32_t kAfSettleFrames = 3;
++constexpr int32_t kAfSamplesPerPos = 2;
++constexpr double kAfMinContrastMargin = 0.05;
++constexpr double kAfContinuousDropRatio = 0.72;
++constexpr int32_t kAfContinuousDropFrames = 15;
++
++struct BpcTuning {
++	bool enabled = false;
++	uint8_t fmin = 56;
++	uint8_t fmax = 70;
++	uint16_t gain = 128; /* Q7 unity */
++	uint16_t offset = 25;
++};
++
++struct AbfTuning {
++	bool enabled = false;
++	std::array<uint32_t, CAMSS_VFE40_ABF2_WORDS> normal{};
++	std::array<uint32_t, CAMSS_VFE40_ABF2_WORDS> lowlight{};
++};
++
++struct LscMesh {
++	std::array<uint16_t, CAMSS_VFE40_MESH_TABLE_SIZE> r;
++	std::array<uint16_t, CAMSS_VFE40_MESH_TABLE_SIZE> gr;
++	std::array<uint16_t, CAMSS_VFE40_MESH_TABLE_SIZE> gb;
++	std::array<uint16_t, CAMSS_VFE40_MESH_TABLE_SIZE> b;
++};
++
++struct CcmMatrix {
++	std::array<std::array<int16_t, 3>, 3> m;
++};
++
++struct TuningData {
++	bool loaded = false;
++	std::string defaultLsc = "D65";
++	std::array<std::array<uint16_t, CAMSS_VFE40_LIN_KNEE_POINTS>, 4> kp{};
++	std::array<std::array<uint16_t, CAMSS_VFE40_LIN_SEGMENTS>, 4> base{};
++	std::array<std::array<uint32_t, CAMSS_VFE40_LIN_SEGMENTS>, 4> delta{};
++	std::array<uint8_t, CAMSS_VFE40_GAMMA_ENTRIES> gamma{};
++	std::map<std::string, CcmMatrix> ccm;
++	std::map<std::string, LscMesh> lsc;
++	BpcTuning bpc;
++	AbfTuning abf;
++};
++
++enum class AfState {
++	Idle,
++	WaitAe,
++	CoarseScan,
++	FineScan,
++	Returning,
++	Locked,
++};
++
++bool loadU16Array(const ValueNode &node, uint16_t *dst, size_t count)
++{
++	if (!node.isList() || node.size() < count)
++		return false;
++	for (size_t i = 0; i < count; i++)
++		dst[i] = static_cast<uint16_t>(node[i].get<uint32_t>(0));
++	return true;
++}
++
++bool loadU32Array(const ValueNode &node, uint32_t *dst, size_t count)
++{
++	if (!node.isList() || node.size() < count)
++		return false;
++	for (size_t i = 0; i < count; i++)
++		dst[i] = node[i].get<uint32_t>(0);
++	return true;
++}
++
++} /* namespace */
++
++class IPAQcomVfe40 : public IPAQcomVfe40Interface
++{
++public:
++	int init(const IPASettings &settings, const IPAConfigInfo &configInfo,
++		 ControlInfoMap *ipaControls) override;
++	int start() override;
++	void stop() override;
++	int configure(const IPAConfigInfo &configInfo,
++		      ControlInfoMap *ipaControls) override;
++	void mapBuffers(const std::vector<IPABuffer> &buffers,
++			bool readOnly) override;
++	void unmapBuffers(const std::vector<IPABuffer> &buffers) override;
++	void queueRequest(uint32_t request,
++			  const ControlList &reqControls) override;
++	void fillParams(uint32_t request, uint32_t bufferId) override;
++	void processStats(uint32_t request, uint32_t bufferId,
++			  const ControlList &sensorControls) override;
++
++private:
++	bool loadTuning(const std::string &path);
++	void updateSensorTiming(const IPAConfigInfo &configInfo);
++	int32_t linesToUs(int32_t lines) const;
++	int32_t usToLines(int32_t us) const;
++	void buildControls(ControlInfoMap *ipaControls);
++	void resetState();
++	void runAe(double luma, double hiFrac);
++	void runAwb(double rAvg, double gAvg, double bAvg);
++	void runAf(const camss_vfe40_stats_bf_blk *bf);
++	void selectIlluminant(const std::string &key);
++
++	std::unique_ptr<CameraSensorHelper> camHelper_;
++	TuningData tuning_;
++	std::map<unsigned int, MappedFrameBuffer> buffers_;
++
++	ControlInfoMap sensorControls_;
++	ControlInfoMap lensControls_;
++	bool hasLens_ = false;
++
++	int32_t minExposure_ = 1;
++	int32_t maxExposure_ = 2000;
++	int32_t curExposure_ = 500;
++	double lineDurationUs_ = 0.0;
++	int32_t minGainCode_ = 32;
++	int32_t maxGainCode_ = 512;
++	double curGain_ = 2.0;
++	bool aeEnable_ = true;
++	bool awbEnable_ = true;
++
++	/* Live ISP state */
++	bool needFullInit_ = true;
++	bool wbDirty_ = false;
++	bool ccmDirty_ = false;
++	bool lscDirty_ = false;
++	bool abfDirty_ = false;
++	bool abfLowlight_ = false;
++	uint16_t wbG_ = 128;
++	uint16_t wbB_ = 128;
++	uint16_t wbR_ = 128;
++	double wbBSmooth_ = 128.0;
++	double wbRSmooth_ = 128.0;
++	std::string activeIllum_ = "D65";
++	std::string activeLsc_ = "D65";
++
++	/* AF state (dw9807 driven from BAF41 center 3x3 sharpness) */
++	int32_t minFocus_ = 0;
++	int32_t maxFocus_ = 1023;
++	int32_t curFocus_ = kAfDefaultFocus;
++	int32_t targetFocus_ = kAfDefaultFocus;
++	int32_t bestFocus_ = kAfDefaultFocus;
++	int32_t scanPos_ = kAfMinScanPos;
++	int32_t fineEnd_ = kAfDefaultFocus;
++	int32_t afDelay_ = 0;
++	int32_t afSettle_ = 0;
++	int32_t afSampleCount_ = 0;
++	double afSampleSum_ = 0.0;
++	double minScore_ = -1.0;
++	double bestScore_ = -1.0;
++	double lockedScore_ = -1.0;
++	int32_t afDropFrames_ = 0;
++	std::vector<int32_t> finePos_;
++	std::vector<double> fineScores_;
++	int afMode_ = controls::AfModeAuto;
++	AfState afState_ = AfState::Idle;
++	bool afDirty_ = false;
++};
++
++bool IPAQcomVfe40::loadTuning(const std::string &path)
++{
++	File file(path);
++	if (!file.open(File::OpenModeFlag::ReadOnly)) {
++		LOG(IPAQcomVfe40, Warning)
++			<< "Cannot open tuning file " << path
++			<< ", using defaults";
++		return false;
++	}
++
++	std::unique_ptr<ValueNode> root = YamlParser::parse(file);
++	if (!root || !root->isDictionary()) {
++		LOG(IPAQcomVfe40, Error) << "Invalid tuning YAML: " << path;
++		return false;
++	}
++
++	tuning_.defaultLsc = (*root)["default_lsc"].get<std::string>("D65");
++
++	const ValueNode &lin = (*root)["linearization"];
++	if (lin.isDictionary()) {
++		for (size_t ch = 0; ch < 4; ch++) {
++			loadU16Array(lin["kp"][ch], tuning_.kp[ch].data(),
++				     CAMSS_VFE40_LIN_KNEE_POINTS);
++			loadU16Array(lin["base"][ch], tuning_.base[ch].data(),
++				     CAMSS_VFE40_LIN_SEGMENTS);
++			loadU32Array(lin["delta_q9"][ch],
++				     tuning_.delta[ch].data(),
++				     CAMSS_VFE40_LIN_SEGMENTS);
++		}
++	}
++
++	const ValueNode &gamma = (*root)["gamma"]["default"];
++	if (gamma.isList() && gamma.size() >= CAMSS_VFE40_GAMMA_ENTRIES) {
++		for (size_t i = 0; i < CAMSS_VFE40_GAMMA_ENTRIES; i++)
++			tuning_.gamma[i] =
++				static_cast<uint8_t>(gamma[i].get<uint32_t>(i * 4));
++	}
++
++	const ValueNode &ccms = (*root)["ccm_q7"];
++	if (ccms.isDictionary()) {
++		for (const auto &[key, node] : ccms.asDict()) {
++			if (!node.isList() || node.size() < 3)
++				continue;
++			CcmMatrix mat{};
++			for (size_t r = 0; r < 3; r++)
++				for (size_t c = 0; c < 3; c++)
++					mat.m[r][c] = static_cast<int16_t>(
++						node[r][c].get<int32_t>(r == c ? 128 : 0));
++			tuning_.ccm[key] = mat;
++		}
++	}
++
++	const ValueNode &lscs = (*root)["lsc_13x10_q10"];
++	if (lscs.isDictionary()) {
++		for (const auto &[key, node] : lscs.asDict()) {
++			if (!node.isDictionary())
++				continue;
++			LscMesh mesh{};
++			if (loadU16Array(node["r"], mesh.r.data(), mesh.r.size()) &&
++			    loadU16Array(node["gr"], mesh.gr.data(), mesh.gr.size()) &&
++			    loadU16Array(node["gb"], mesh.gb.data(), mesh.gb.size()) &&
++			    loadU16Array(node["b"], mesh.b.data(), mesh.b.size()))
++				tuning_.lsc[key] = mesh;
++		}
++	}
++
++	const ValueNode &bpc = (*root)["bpc"];
++	if (bpc.isDictionary()) {
++		tuning_.bpc.enabled = true;
++		tuning_.bpc.fmin = static_cast<uint8_t>(bpc["fmin"].get<uint32_t>(56));
++		tuning_.bpc.fmax = static_cast<uint8_t>(bpc["fmax"].get<uint32_t>(70));
++		tuning_.bpc.gain = static_cast<uint16_t>(bpc["gain"].get<uint32_t>(128));
++		tuning_.bpc.offset = static_cast<uint16_t>(bpc["offset"].get<uint32_t>(25));
++	}
++
++	const ValueNode &abf = (*root)["abf"];
++	if (abf.isDictionary()) {
++		if (loadU32Array(abf["normal"], tuning_.abf.normal.data(),
++				 CAMSS_VFE40_ABF2_WORDS) &&
++		    loadU32Array(abf["lowlight"], tuning_.abf.lowlight.data(),
++				 CAMSS_VFE40_ABF2_WORDS))
++			tuning_.abf.enabled = true;
++	}
++
++	tuning_.loaded = true;
++	LOG(IPAQcomVfe40, Info)
++		<< "Loaded tuning " << path
++		<< " (ccms=" << tuning_.ccm.size()
++		<< ", lsc=" << tuning_.lsc.size()
++		<< ", bpc=" << (tuning_.bpc.enabled ? "on" : "off")
++		<< ", abf=" << (tuning_.abf.enabled ? "on" : "off")
++		<< ", default_lsc=" << tuning_.defaultLsc << ")";
++	return true;
++}
++
++void IPAQcomVfe40::updateSensorTiming(const IPAConfigInfo &configInfo)
++{
++	sensorControls_ = configInfo.sensorControls;
++	lensControls_ = configInfo.lensControls;
++	hasLens_ = configInfo.hasLens;
++
++	if (configInfo.sensorInfo.pixelRate > 0 &&
++	    configInfo.sensorInfo.minLineLength > 0) {
++		lineDurationUs_ =
++			static_cast<double>(configInfo.sensorInfo.minLineLength) * 1e6 /
++			static_cast<double>(configInfo.sensorInfo.pixelRate);
++	} else {
++		lineDurationUs_ = 0.0;
++	}
++
++	if (auto it = sensorControls_.find(V4L2_CID_EXPOSURE);
++	    it != sensorControls_.end()) {
++		minExposure_ = it->second.min().get<int32_t>();
++		maxExposure_ = it->second.max().get<int32_t>();
++	}
++	if (auto it = sensorControls_.find(V4L2_CID_ANALOGUE_GAIN);
++	    it != sensorControls_.end()) {
++		minGainCode_ = it->second.min().get<int32_t>();
++		maxGainCode_ = it->second.max().get<int32_t>();
++	}
++	if (hasLens_) {
++		if (auto it = lensControls_.find(V4L2_CID_FOCUS_ABSOLUTE);
++		    it != lensControls_.end()) {
++			minFocus_ = it->second.min().get<int32_t>();
++			maxFocus_ = it->second.max().get<int32_t>();
++		}
++	}
++}
++
++int32_t IPAQcomVfe40::linesToUs(int32_t lines) const
++{
++	if (lineDurationUs_ <= 0.0)
++		return lines;
++	return static_cast<int32_t>(std::lround(lines * lineDurationUs_));
++}
++
++int32_t IPAQcomVfe40::usToLines(int32_t us) const
++{
++	if (lineDurationUs_ <= 0.0)
++		return us;
++	return static_cast<int32_t>(std::lround(us / lineDurationUs_));
++}
++
++void IPAQcomVfe40::buildControls(ControlInfoMap *ipaControls)
++{
++	ControlInfoMap::Map map;
++
++	map[&controls::AeEnable] = ControlInfo(false, true, true);
++	map[&controls::AwbEnable] = ControlInfo(false, true, true);
++	map[&controls::ExposureTime] = ControlInfo(linesToUs(minExposure_),
++						   linesToUs(maxExposure_),
++						   linesToUs(curExposure_));
++	map[&controls::AnalogueGain] = ControlInfo(1.0f, 16.0f, 2.0f);
++
++	if (hasLens_) {
++		map[&controls::AfMode] = ControlInfo(
++			controls::AfModeValues, controls::AfModeAuto);
++		map[&controls::AfTrigger] = ControlInfo(controls::AfTriggerValues);
++		map[&controls::LensPosition] = ControlInfo(
++			0.0f, static_cast<float>(maxFocus_ - minFocus_),
++			static_cast<float>(kAfDefaultFocus));
++	}
++
++	*ipaControls = ControlInfoMap(std::move(map), controls::controls);
++}
++
++void IPAQcomVfe40::resetState()
++{
++	needFullInit_ = true;
++	wbDirty_ = false;
++	ccmDirty_ = false;
++	lscDirty_ = false;
++	abfDirty_ = false;
++	abfLowlight_ = false;
++	wbG_ = 128;
++	wbB_ = 128;
++	wbR_ = 128;
++	wbBSmooth_ = 128.0;
++	wbRSmooth_ = 128.0;
++	activeIllum_ = "D65";
++	activeLsc_ = tuning_.defaultLsc;
++	curExposure_ = std::clamp(maxExposure_ / 2, minExposure_, maxExposure_);
++	curGain_ = 2.0;
++	curFocus_ = std::clamp(kAfDefaultFocus, minFocus_, maxFocus_);
++	targetFocus_ = curFocus_;
++	bestFocus_ = curFocus_;
++	afState_ = AfState::Idle;
++	afDelay_ = 0;
++	afSettle_ = 0;
++	afSampleCount_ = 0;
++	afSampleSum_ = 0.0;
++	minScore_ = -1.0;
++	bestScore_ = -1.0;
++	lockedScore_ = -1.0;
++	afDropFrames_ = 0;
++	finePos_.clear();
++	fineScores_.clear();
++	afDirty_ = false;
++}
++
++int IPAQcomVfe40::init(const IPASettings &settings,
++		       const IPAConfigInfo &configInfo,
++		       ControlInfoMap *ipaControls)
++{
++	camHelper_ = CameraSensorHelperFactoryBase::create(settings.sensorModel);
++	if (!camHelper_) {
++		LOG(IPAQcomVfe40, Warning)
++			<< "No CameraSensorHelper for " << settings.sensorModel
++			<< ", using linear x32 fallback";
++	}
++
++	loadTuning(settings.configurationFile);
++
++	updateSensorTiming(configInfo);
++
++	resetState();
++	buildControls(ipaControls);
++	return 0;
++}
++
++int IPAQcomVfe40::start()
++{
++	resetState();
++	if (hasLens_) {
++		/* Park gently near hyperfocal and wait for AE/AWB to settle before scanning. */
++		curFocus_ = std::clamp(kAfDefaultFocus, minFocus_, maxFocus_);
++		targetFocus_ = curFocus_;
++		afDirty_ = true;
++		if (afMode_ != controls::AfModeManual) {
++			afState_ = AfState::WaitAe;
++			afDelay_ = kAfStartDelayFrames;
++		}
++	}
++	return 0;
++}
++
++void IPAQcomVfe40::stop()
++{
++}
++
++int IPAQcomVfe40::configure(const IPAConfigInfo &configInfo,
++			    ControlInfoMap *ipaControls)
++{
++	updateSensorTiming(configInfo);
++	resetState();
++	buildControls(ipaControls);
++	return 0;
++}
++
++void IPAQcomVfe40::mapBuffers(const std::vector<IPABuffer> &buffers,
++			      bool readOnly)
++{
++	for (const IPABuffer &buffer : buffers) {
++		const FrameBuffer fb(buffer.planes);
++		buffers_.emplace(
++			buffer.id,
++			MappedFrameBuffer(
++				&fb,
++				readOnly ? MappedFrameBuffer::MapFlag::Read
++					 : MappedFrameBuffer::MapFlag::ReadWrite));
++	}
++}
++
++void IPAQcomVfe40::unmapBuffers(const std::vector<IPABuffer> &buffers)
++{
++	for (const IPABuffer &buffer : buffers)
++		buffers_.erase(buffer.id);
++}
++
++void IPAQcomVfe40::queueRequest([[maybe_unused]] uint32_t request,
++				const ControlList &reqControls)
++{
++	if (auto ae = reqControls.get(controls::AeEnable))
++		aeEnable_ = *ae;
++	if (auto awb = reqControls.get(controls::AwbEnable))
++		awbEnable_ = *awb;
++	if (!aeEnable_) {
++		if (auto exp = reqControls.get(controls::ExposureTime))
++			curExposure_ = std::clamp(usToLines(*exp), minExposure_, maxExposure_);
++		if (auto gain = reqControls.get(controls::AnalogueGain))
++			curGain_ = std::clamp<double>(*gain, 1.0, 16.0);
++	}
++	if (hasLens_) {
++		if (auto mode = reqControls.get(controls::AfMode))
++			afMode_ = *mode;
++		if (auto trig = reqControls.get(controls::AfTrigger)) {
++			if (*trig == controls::AfTriggerStart &&
++			    (afState_ == AfState::Idle || afState_ == AfState::Locked)) {
++				afState_ = AfState::WaitAe;
++				afDelay_ = 2;
++				bestScore_ = -1.0;
++				minScore_ = -1.0;
++				lockedScore_ = -1.0;
++				afDropFrames_ = 0;
++				finePos_.clear();
++				fineScores_.clear();
++				afSampleCount_ = 0;
++				afSampleSum_ = 0.0;
++			} else if (*trig == controls::AfTriggerCancel) {
++				afState_ = AfState::Idle;
++				targetFocus_ = curFocus_;
++			}
++		}
++		if (afMode_ == controls::AfModeManual) {
++			if (auto pos = reqControls.get(controls::LensPosition)) {
++				targetFocus_ = std::clamp<int32_t>(
++					static_cast<int32_t>(std::lround(*pos)),
++					minFocus_, maxFocus_);
++				afState_ = AfState::Idle;
++			}
++		}
++	}
++}
++
++void IPAQcomVfe40::selectIlluminant(const std::string &key)
++{
++	if (key != activeIllum_ && tuning_.ccm.count(key)) {
++		activeIllum_ = key;
++		ccmDirty_ = true;
++	}
++	if (tuning_.lsc.count(key) && key != activeLsc_) {
++		activeLsc_ = key;
++		lscDirty_ = true;
++	}
++}
++
++void IPAQcomVfe40::fillParams(uint32_t request, uint32_t bufferId)
++{
++	Vfe40Params params(buffers_.at(bufferId).planes()[0]);
++
++	if (needFullInit_) {
++		if (tuning_.loaded) {
++			auto lin = params.block<Vfe40Blocks::Linearization>();
++			lin.setEnabled(true);
++			for (size_t ch = 0; ch < 4; ch++) {
++				for (size_t i = 0; i < CAMSS_VFE40_LIN_KNEE_POINTS; i++)
++					lin->cfg.kp[ch][i] = tuning_.kp[ch][i];
++				for (size_t i = 0; i < CAMSS_VFE40_LIN_SEGMENTS; i++) {
++					lin->cfg.base[ch][i] = tuning_.base[ch][i];
++					lin->cfg.delta[ch][i] = tuning_.delta[ch][i];
++				}
++			}
++
++			auto gamma = params.block<Vfe40Blocks::Gamma>();
++			gamma.setEnabled(true);
++			for (size_t ch = 0; ch < 3; ch++)
++				memcpy(gamma->cfg.lut[ch], tuning_.gamma.data(),
++				       CAMSS_VFE40_GAMMA_ENTRIES);
++
++			if (tuning_.bpc.enabled) {
++				auto bpc = params.block<Vfe40Blocks::Bpc>();
++				bpc.setEnabled(true);
++				bpc->cfg.fmin_threshold = tuning_.bpc.fmin;
++				bpc->cfg.fmax_threshold = tuning_.bpc.fmax;
++				bpc->cfg.gain = tuning_.bpc.gain;
++				bpc->cfg.r_offset_lo = tuning_.bpc.offset;
++				bpc->cfg.r_offset_hi = tuning_.bpc.offset;
++				bpc->cfg.gr_offset_lo = tuning_.bpc.offset;
++				bpc->cfg.gr_offset_hi = tuning_.bpc.offset;
++				bpc->cfg.gb_offset_lo = tuning_.bpc.offset;
++				bpc->cfg.gb_offset_hi = tuning_.bpc.offset;
++				bpc->cfg.b_offset_lo = tuning_.bpc.offset;
++				bpc->cfg.b_offset_hi = tuning_.bpc.offset;
++			}
++		}
++
++		auto cv = params.block<Vfe40Blocks::ChromaEnhan>();
++		cv.setEnabled(true);
++		cv->cfg.y_coeff[0] = 77;
++		cv->cfg.y_coeff[1] = 150;
++		cv->cfg.y_coeff[2] = 29;
++		cv->cfg.y_offset = 0;
++		cv->cfg.ap = 128;
++		cv->cfg.am = 128;
++		cv->cfg.bp = -87;
++		cv->cfg.bm = -87;
++		cv->cfg.cp = 128;
++		cv->cfg.cm = 128;
++		cv->cfg.dp = -41;
++		cv->cfg.dm = -41;
++		cv->cfg.kcb = 128;
++		cv->cfg.kcr = 128;
++
++		wbDirty_ = true;
++		ccmDirty_ = tuning_.ccm.count(activeIllum_) > 0;
++		lscDirty_ = tuning_.lsc.count(activeLsc_) > 0;
++		abfDirty_ = tuning_.abf.enabled;
++		needFullInit_ = false;
++	}
++
++	if (abfDirty_ && tuning_.abf.enabled) {
++		const auto &src = abfLowlight_ ? tuning_.abf.lowlight : tuning_.abf.normal;
++		auto abf = params.block<Vfe40Blocks::Abf>();
++		abf.setEnabled(true);
++		memcpy(abf->cfg.regs, src.data(), sizeof(abf->cfg.regs));
++		abf->cfg.reserved = 0;
++		abfDirty_ = false;
++	}
++
++	if (lscDirty_ && tuning_.lsc.count(activeLsc_)) {
++		const LscMesh &mesh = tuning_.lsc.at(activeLsc_);
++		auto lsc = params.block<Vfe40Blocks::MeshRolloff>();
++		lsc.setEnabled(true);
++		memcpy(lsc->cfg.r, mesh.r.data(), sizeof(lsc->cfg.r));
++		memcpy(lsc->cfg.gr, mesh.gr.data(), sizeof(lsc->cfg.gr));
++		memcpy(lsc->cfg.gb, mesh.gb.data(), sizeof(lsc->cfg.gb));
++		memcpy(lsc->cfg.b, mesh.b.data(), sizeof(lsc->cfg.b));
++		lsc->cfg.pixel_offset = 0;
++		lscDirty_ = false;
++	}
++
++	if (wbDirty_) {
++		auto wb = params.block<Vfe40Blocks::Wb>();
++		wb.setEnabled(true);
++		wb->cfg.wb_g = wbG_;
++		wb->cfg.wb_b = wbB_;
++		wb->cfg.wb_r = wbR_;
++		wbDirty_ = false;
++	}
++
++	if (ccmDirty_ && tuning_.ccm.count(activeIllum_)) {
++		const CcmMatrix &mat = tuning_.ccm.at(activeIllum_);
++		auto ccm = params.block<Vfe40Blocks::Ccm>();
++		ccm.setEnabled(true);
++		for (size_t r = 0; r < 3; r++)
++			for (size_t c = 0; c < 3; c++)
++				ccm->cfg.matrix[r][c] = mat.m[r][c];
++		ccm->cfg.offset[0] = 0;
++		ccm->cfg.offset[1] = 0;
++		ccm->cfg.offset[2] = 0;
++		ccm->cfg.q_factor = 0;
++		ccmDirty_ = false;
++	}
++
++	paramsComputed.emit(request, params.bytesused());
++}
++
++void IPAQcomVfe40::runAe(double luma, double hiFrac)
++{
++	if (!aeEnable_)
++		return;
++
++	double ratio;
++	if (hiFrac > 0.08) {
++		/* Highlight clipping protection (bright monitor / sky). */
++		double pull = std::min(0.45, hiFrac * 1.2);
++		ratio = std::min(luma > 0.1 ? (kTargetLuma / luma) : 1.0, 1.0 - pull);
++	} else if (luma < 0.1) {
++		return;
++	} else {
++		ratio = kTargetLuma / luma;
++	}
++
++	if (std::abs(ratio - 1.0) < kAeDeadband && hiFrac <= 0.08)
++		return;
++
++	double step = (ratio < 1.0) ? kAeGainStepDown : kAeGainStepUp;
++	double damped = std::pow(std::max(ratio, 0.15), step);
++	double curEv = static_cast<double>(curExposure_) * curGain_;
++	double targetEv = curEv * damped;
++
++	double maxEv = static_cast<double>(maxExposure_) * 16.0;
++	double minEv = static_cast<double>(minExposure_) * 1.0;
++	targetEv = std::clamp(targetEv, minEv, maxEv);
++
++	/* Prefer exposure time before raising analogue gain. */
++	if (targetEv <= static_cast<double>(maxExposure_)) {
++		curExposure_ = std::clamp<int32_t>(
++			static_cast<int32_t>(std::lround(targetEv)),
++			minExposure_, maxExposure_);
++		curGain_ = 1.0;
++	} else {
++		curExposure_ = maxExposure_;
++		curGain_ = std::clamp(targetEv / maxExposure_, 1.0, 16.0);
++	}
++
++	if (tuning_.abf.enabled) {
++		if (!abfLowlight_ && curGain_ >= kAbfLowlightGainOn) {
++			abfLowlight_ = true;
++			abfDirty_ = true;
++		} else if (abfLowlight_ && curGain_ <= kAbfLowlightGainOff) {
++			abfLowlight_ = false;
++			abfDirty_ = true;
++		}
++	}
++}
++
++void IPAQcomVfe40::runAwb(double rAvg, double gAvg, double bAvg)
++{
++	if (!awbEnable_ || rAvg < 1.0 || gAvg < 1.0 || bAvg < 1.0)
++		return;
++
++	double targetR = std::clamp(128.0 * gAvg / rAvg, 64.0, 480.0);
++	double targetB = std::clamp(128.0 * gAvg / bAvg, 64.0, 480.0);
++
++	wbRSmooth_ += kAwbSmooth * (targetR - wbRSmooth_);
++	wbBSmooth_ += kAwbSmooth * (targetB - wbBSmooth_);
++
++	uint16_t newR = static_cast<uint16_t>(std::lround(wbRSmooth_));
++	uint16_t newB = static_cast<uint16_t>(std::lround(wbBSmooth_));
++	if (newR != wbR_ || newB != wbB_) {
++		wbR_ = newR;
++		wbB_ = newB;
++		wbDirty_ = true;
++	}
++
++	/* Simple illuminant switch using R/B gain ratio with hysteresis. */
++	double rb = wbRSmooth_ / std::max(wbBSmooth_, 1.0);
++	if (rb < 0.72)
++		selectIlluminant("A");
++	else if (rb > 1.08)
++		selectIlluminant("D65");
++	else if (rb > 0.80 && rb < 1.00)
++		selectIlluminant("TL84");
++}
++
++void IPAQcomVfe40::runAf(const camss_vfe40_stats_bf_blk *bf)
++{
++	if (!hasLens_ || afState_ == AfState::Idle)
++		return;
++
++	/* Center-weighted 5x5 ROI H1 sharpness score. */
++	auto computeScore = [&]() -> double {
++		double wSharp = 0.0;
++		double wCnt = 0.0;
++		const uint64_t *q = reinterpret_cast<const uint64_t *>(bf->data);
++		unsigned int n = std::min<unsigned int>(bf->num_rois, CAMSS_VFE40_BF_MAX_ROIS);
++
++		for (unsigned int i = 0; i < n; i++) {
++			unsigned int r = bf->h_num ? (i / bf->h_num) : 0;
++			unsigned int c = bf->h_num ? (i % bf->h_num) : 0;
++			double w = 1.0;
++			if (bf->h_num >= 5 && bf->v_num >= 5) {
++				int dr = std::abs(static_cast<int>(r) - 2);
++				int dc = std::abs(static_cast<int>(c) - 2);
++				if (dr == 0 && dc == 0)
++					w = 4.0;
++				else if (dr + dc == 1)
++					w = 2.0;
++				else if (dr == 1 && dc == 1)
++					w = 1.0;
++				else
++					continue;
++			}
++
++			uint64_t q0 = q[i * 4 + 0];
++			uint64_t q1 = q[i * 4 + 1];
++			double cnt = static_cast<double>((q0 >> 39) & 0x7fffffULL);
++			double shp = static_cast<double>(q1 & 0xffffffffffULL);
++			if (cnt > 10.0) {
++				wCnt += w * cnt;
++				wSharp += w * shp;
++			}
++		}
++
++		return (wCnt > 100.0) ? (wSharp / wCnt) : 0.0;
++	};
++
++	if (afState_ == AfState::Locked) {
++		if (afMode_ == controls::AfModeContinuous && lockedScore_ > 0.0) {
++			double cur = computeScore();
++			if (cur < lockedScore_ * kAfContinuousDropRatio) {
++				if (++afDropFrames_ >= kAfContinuousDropFrames) {
++					afDropFrames_ = 0;
++					afState_ = AfState::WaitAe;
++					afDelay_ = 2;
++				}
++			} else {
++				afDropFrames_ = 0;
++			}
++		}
++		return;
++	}
++
++	if (afState_ == AfState::WaitAe) {
++		if (afDelay_ > 0) {
++			afDelay_--;
++			return;
++		}
++		afState_ = AfState::CoarseScan;
++		scanPos_ = std::clamp(kAfMinScanPos, minFocus_, maxFocus_);
++		targetFocus_ = scanPos_;
++		bestFocus_ = std::clamp(kAfDefaultFocus, minFocus_, maxFocus_);
++		bestScore_ = -1.0;
++		minScore_ = -1.0;
++		finePos_.clear();
++		fineScores_.clear();
++		afSettle_ = kAfSettleFrames;
++		afSampleCount_ = 0;
++		afSampleSum_ = 0.0;
++		return;
++	}
++
++	/* Wait until slew limiter finishes stepping the VCM to targetFocus_. */
++	if (curFocus_ != targetFocus_)
++		return;
++
++	if (afState_ == AfState::Returning) {
++		lockedScore_ = computeScore();
++		afDropFrames_ = 0;
++		afState_ = AfState::Locked;
++		return;
++	}
++
++	if (afSettle_ > 0) {
++		afSettle_--;
++		return;
++	}
++
++	afSampleSum_ += computeScore();
++	afSampleCount_++;
++	if (afSampleCount_ < kAfSamplesPerPos)
++		return;
++
++	double score = afSampleSum_ / afSampleCount_;
++	afSampleSum_ = 0.0;
++	afSampleCount_ = 0;
++
++	if (minScore_ < 0.0 || score < minScore_)
++		minScore_ = score;
++	if (score > bestScore_) {
++		bestScore_ = score;
++		bestFocus_ = curFocus_;
++	}
++
++	int32_t maxScan = std::min(kAfMaxScanPos, maxFocus_);
++	int32_t minScan = std::max(kAfMinScanPos, minFocus_);
++
++	if (afState_ == AfState::CoarseScan) {
++		scanPos_ += kAfCoarseStep;
++		if (scanPos_ > maxScan) {
++			double margin = bestScore_ - minScore_;
++			if (minScore_ <= 0.0 ||
++			    margin < kAfMinContrastMargin * minScore_) {
++				/* Flat or low-light scene: park at hyperfocal instead of hunting noise. */
++				targetFocus_ = std::clamp(kAfDefaultFocus, minFocus_, maxFocus_);
++				bestFocus_ = targetFocus_;
++				afState_ = AfState::Returning;
++				return;
++			}
++			afState_ = AfState::FineScan;
++			scanPos_ = std::max(minScan, bestFocus_ - kAfCoarseStep);
++			fineEnd_ = std::min(maxScan, bestFocus_ + kAfCoarseStep);
++			finePos_.clear();
++			fineScores_.clear();
++			bestScore_ = -1.0;
++		}
++		targetFocus_ = std::clamp(scanPos_, minFocus_, maxFocus_);
++		afSettle_ = kAfSettleFrames;
++	} else if (afState_ == AfState::FineScan) {
++		finePos_.push_back(curFocus_);
++		fineScores_.push_back(score);
++		scanPos_ += kAfFineStep;
++		if (scanPos_ > fineEnd_) {
++			/* 3-point parabolic peak fit around best fine sample. */
++			int32_t finalPos = bestFocus_;
++			size_t bestIdx = 0;
++			for (size_t i = 1; i < fineScores_.size(); i++) {
++				if (fineScores_[i] > fineScores_[bestIdx])
++					bestIdx = i;
++			}
++			if (bestIdx > 0 && bestIdx + 1 < fineScores_.size()) {
++				double y0 = fineScores_[bestIdx - 1];
++				double y1 = fineScores_[bestIdx];
++				double y2 = fineScores_[bestIdx + 1];
++				double denom = (y0 - 2.0 * y1 + y2);
++				if (std::abs(denom) > 1e-6 && denom < 0.0) {
++					double offset = 0.5 * (y0 - y2) / denom;
++					offset = std::clamp(offset, -1.0, 1.0);
++					finalPos = static_cast<int32_t>(
++						std::lround(finePos_[bestIdx] +
++							    offset * kAfFineStep));
++				}
++			}
++			targetFocus_ = std::clamp(finalPos, minFocus_, maxFocus_);
++			bestFocus_ = targetFocus_;
++			afState_ = AfState::Returning;
++		} else {
++			targetFocus_ = std::clamp(scanPos_, minFocus_, maxFocus_);
++			afSettle_ = kAfSettleFrames;
++		}
++	}
++}
++
++void IPAQcomVfe40::processStats(uint32_t request, uint32_t bufferId,
++				[[maybe_unused]] const ControlList &sensorControls)
++{
++	std::span<uint8_t> mem = buffers_.at(bufferId).planes()[0];
++	ControlList metadata(controls::controls);
++
++	if (mem.size() < sizeof(struct v4l2_isp_buffer)) {
++		statsProcessed.emit(request, metadata);
++		return;
++	}
++
++	const auto *buf = reinterpret_cast<const struct v4l2_isp_buffer *>(mem.data());
++	if (buf->version != V4L2_ISP_VERSION_V1 ||
++	    sizeof(*buf) + buf->data_size > mem.size()) {
++		statsProcessed.emit(request, metadata);
++		return;
++	}
++
++	bool haveBg = false;
++	double effLuma = 0.0;
++	double awbR = 0.0, awbG = 0.0, awbB = 0.0;
++	double hiFrac = 0.0;
++
++	uint32_t off = 0;
++	while (off + sizeof(struct v4l2_isp_block_header) <= buf->data_size) {
++		const auto *hdr = reinterpret_cast<const struct v4l2_isp_block_header *>(
++			buf->data + off);
++		if (hdr->size < sizeof(*hdr) || off + hdr->size > buf->data_size)
++			break;
++
++		if (hdr->type == CAMSS_VFE40_STATS_BLK_BG &&
++		    hdr->size >= sizeof(struct camss_vfe40_stats_bg_blk)) {
++			const auto *bg =
++				reinterpret_cast<const struct camss_vfe40_stats_bg_blk *>(hdr);
++			unsigned int n = std::min<unsigned int>(
++				bg->h_num * bg->v_num,
++				CAMSS_VFE40_BG_MAX_H_NUM * CAMSS_VFE40_BG_MAX_V_NUM);
++			uint64_t rSum = 0, bSum = 0, grSum = 0, gbSum = 0;
++			uint64_t rCnt = 0, bCnt = 0, grCnt = 0, gbCnt = 0;
++
++			for (unsigned int i = 0; i < n; i++) {
++				const uint32_t *w = bg->data + i * CAMSS_VFE40_BG_WORDS_PER_RGN;
++				rSum += w[0] & 0x7fffffU;
++				bSum += w[1] & 0x7fffffU;
++				grSum += w[2] & 0x7fffffU;
++				gbSum += w[3] & 0x7fffffU;
++				rCnt += w[4] & 0x7fffU;
++				bCnt += (w[4] >> 16) & 0x7fffU;
++				grCnt += w[5] & 0x7fffU;
++				gbCnt += (w[5] >> 16) & 0x7fffU;
++			}
++
++			/*
++			 * VFE40 BG excludes pixels >= r_max/g_max/b_max (240) from sum/cnt.
++			 * Restore excluded pixels as 255 so bright scenes never stall AE at
++			 * max exposure/gain.
++			 */
++			double expPerCh = (bg->rgn_width && bg->rgn_height && n)
++						  ? (static_cast<double>(bg->rgn_width) *
++						     bg->rgn_height * n / 4.0)
++						  : 0.0;
++			auto effAvg = [&](uint64_t sum, uint64_t cnt) -> double {
++				if (expPerCh > 0.0 && expPerCh >= cnt) {
++					double sat = expPerCh - static_cast<double>(cnt);
++					return (static_cast<double>(sum) + sat * 255.0) / expPerCh;
++				}
++				return cnt ? static_cast<double>(sum) / cnt : 0.0;
++			};
++
++			double rEff = effAvg(rSum, rCnt);
++			double grEff = effAvg(grSum, grCnt);
++			double gbEff = effAvg(gbSum, gbCnt);
++			double bEff = effAvg(bSum, bCnt);
++			double gEff = 0.5 * (grEff + gbEff);
++			effLuma = 0.299 * rEff + 0.587 * gEff + 0.114 * bEff;
++			haveBg = true;
++
++			/* Run AWB only on unsaturated pixels to avoid white-clip color drift. */
++			if (rCnt > 100 && grCnt > 100 && gbCnt > 100 && bCnt > 100) {
++				awbR = static_cast<double>(rSum) / rCnt;
++				awbG = 0.5 * (static_cast<double>(grSum) / grCnt +
++					      static_cast<double>(gbSum) / gbCnt);
++				awbB = static_cast<double>(bSum) / bCnt;
++			}
++		} else if (hdr->type == CAMSS_VFE40_STATS_BLK_BHIST &&
++			   hdr->size >= sizeof(struct camss_vfe40_stats_bhist_blk)) {
++			const auto *bh =
++				reinterpret_cast<const struct camss_vfe40_stats_bhist_blk *>(hdr);
++			uint64_t tot = 0, hi = 0;
++			unsigned int bins = std::min<unsigned int>(
++				bh->num_bins, CAMSS_VFE40_BHIST_BINS);
++			/* Interleaved per bin: R, B, Gr, Gb (isp_pipeline40_parser.c). */
++			for (unsigned int bin = 0; bin < bins; bin++) {
++				for (unsigned int ch = 0; ch < 4; ch++) {
++					uint32_t c = bh->data[bin * 4 + ch] & 0x007fffffU;
++					tot += c;
++					if (bin >= 235)
++						hi += c;
++				}
++			}
++			hiFrac = tot ? static_cast<double>(hi) / tot : 0.0;
++		} else if (hdr->type == CAMSS_VFE40_STATS_BLK_BF &&
++			   hdr->size >= sizeof(struct camss_vfe40_stats_bf_blk)) {
++			const auto *bf =
++				reinterpret_cast<const struct camss_vfe40_stats_bf_blk *>(hdr);
++			runAf(bf);
++		}
++
++		off += hdr->size;
++	}
++
++	if (haveBg) {
++		runAe(effLuma, hiFrac);
++		if (awbG > 1.0)
++			runAwb(awbR, awbG, awbB);
++	}
++
++	ControlList sc(sensorControls_);
++	int32_t gainCode = camHelper_ ? static_cast<int32_t>(camHelper_->gainCode(curGain_))
++				      : static_cast<int32_t>(std::lround(curGain_ * 32.0));
++	gainCode = std::clamp(gainCode, minGainCode_, maxGainCode_);
++	sc.set(V4L2_CID_EXPOSURE, curExposure_);
++	sc.set(V4L2_CID_ANALOGUE_GAIN, gainCode);
++	setSensorControls.emit(sc);
++
++	if (hasLens_) {
++		if (curFocus_ != targetFocus_) {
++			int32_t delta = std::clamp(targetFocus_ - curFocus_,
++						   -kAfMaxSlewPerFrame,
++						   kAfMaxSlewPerFrame);
++			curFocus_ += delta;
++			afDirty_ = true;
++		}
++		if (afDirty_) {
++			ControlList lc(lensControls_);
++			lc.set(V4L2_CID_FOCUS_ABSOLUTE, curFocus_);
++			setLensControls.emit(lc);
++			afDirty_ = false;
++		}
++	}
++
++	metadata.set(controls::ExposureTime, linesToUs(curExposure_));
++	metadata.set(controls::AnalogueGain, static_cast<float>(curGain_));
++	if (hasLens_) {
++		metadata.set(controls::LensPosition, static_cast<float>(curFocus_));
++		int32_t st = controls::AfStateIdle;
++		if (afState_ == AfState::CoarseScan ||
++		    afState_ == AfState::FineScan ||
++		    afState_ == AfState::Returning)
++			st = controls::AfStateScanning;
++		else if (afState_ == AfState::Locked)
++			st = controls::AfStateFocused;
++		metadata.set(controls::AfState, st);
++	}
++
++	statsProcessed.emit(request, metadata);
++}
++
++} /* namespace ipa::qcom_vfe40 */
++
++extern "C" {
++const struct IPAModuleInfo ipaModuleInfo = {
++	IPA_MODULE_API_VERSION,
++	1,
++	"qcom-vfe40",
++};
++
++IPAInterface *ipaCreate()
++{
++	return new ipa::qcom_vfe40::IPAQcomVfe40();
++}
++} /* extern "C" */
++
++} /* namespace libcamera */
+--- a/src/libcamera/pipeline/qcom-vfe40/meson.build
++++ b/src/libcamera/pipeline/qcom-vfe40/meson.build
+@@ -0,0 +1,5 @@
++# SPDX-License-Identifier: CC0-1.0
++
++libcamera_internal_sources += files([
++    'qcom-vfe40.cpp',
++])
+--- a/src/libcamera/pipeline/qcom-vfe40/qcom-vfe40.cpp
++++ b/src/libcamera/pipeline/qcom-vfe40/qcom-vfe40.cpp
+@@ -0,0 +1,738 @@
++/* SPDX-License-Identifier: LGPL-2.1-or-later */
++/*
++ * Pipeline handler for Qualcomm CAMSS VFE40 hardware PIX ISP (msm8953/sdm450)
++ *
++ * Drives the VFE40 PIX Bayer pipeline directly to zero-copy NV12/NV21 capture
++ * alongside extensible V4L2 metadata nodes (msm_vfe{0,1}_params / _stats) and
++ * the qcom-vfe40 IPA.
++ */
++
++#include <algorithm>
++#include <array>
++#include <map>
++#include <memory>
++#include <queue>
++#include <set>
++#include <string>
++#include <vector>
++
++#include <linux/media-bus-format.h>
++#include <linux/media/qcom/camss-vfe40-isp.h>
++
++#include <libcamera/base/log.h>
++#include <libcamera/base/utils.h>
++
++#include <libcamera/camera.h>
++#include <libcamera/control_ids.h>
++#include <libcamera/controls.h>
++#include <libcamera/formats.h>
++#include <libcamera/geometry.h>
++#include <libcamera/property_ids.h>
++#include <libcamera/stream.h>
++
++#include <libcamera/ipa/qcom-vfe40_ipa_interface.h>
++#include <libcamera/ipa/qcom-vfe40_ipa_proxy.h>
++
++#include "libcamera/internal/camera.h"
++#include "libcamera/internal/camera_lens.h"
++#include "libcamera/internal/camera_sensor.h"
++#include "libcamera/internal/device_enumerator.h"
++#include "libcamera/internal/framebuffer.h"
++#include "libcamera/internal/ipa_manager.h"
++#include "libcamera/internal/media_device.h"
++#include "libcamera/internal/pipeline_handler.h"
++#include "libcamera/internal/request.h"
++#include "libcamera/internal/v4l2_subdevice.h"
++#include "libcamera/internal/v4l2_videodevice.h"
++
++namespace libcamera {
++
++LOG_DEFINE_CATEGORY(QcomVfe40)
++
++namespace {
++
++constexpr unsigned int kBufferCount = 4;
++constexpr Size kMinOutputSize = { 320, 240 };
++
++struct Vfe40FrameInfo {
++	Request *request = nullptr;
++	FrameBuffer *paramBuffer = nullptr;
++	FrameBuffer *statBuffer = nullptr;
++	bool paramsDone = false;
++	bool statsDone = false;
++	bool imageDone = false;
++};
++
++} /* namespace */
++
++class QcomVfe40CameraData : public Camera::Private
++{
++public:
++	QcomVfe40CameraData(PipelineHandler *pipe, unsigned int vfeId)
++		: Camera::Private(pipe), vfeId_(vfeId)
++	{
++	}
++
++	int loadIPA();
++	void paramsComputed(unsigned int request, unsigned int bytesused);
++	void statsProcessed(unsigned int request, const ControlList &metadata);
++	void setSensorControls(const ControlList &sensorControls);
++	void setLensControls(const ControlList &lensControls);
++
++	unsigned int vfeId_;
++	Stream stream_;
++
++	std::unique_ptr<CameraSensor> sensor_;
++	std::unique_ptr<V4L2Subdevice> csiphy_;
++	std::unique_ptr<V4L2Subdevice> csid_;
++	std::unique_ptr<V4L2Subdevice> ispif_;
++	std::unique_ptr<V4L2Subdevice> vfePix_;
++
++	std::unique_ptr<V4L2VideoDevice> video_;
++	std::unique_ptr<V4L2VideoDevice> params_;
++	std::unique_ptr<V4L2VideoDevice> stats_;
++	MediaEntity *paramsEnt_ = nullptr;
++	MediaEntity *statsEnt_ = nullptr;
++
++	std::vector<std::unique_ptr<FrameBuffer>> paramBuffers_;
++	std::vector<std::unique_ptr<FrameBuffer>> statBuffers_;
++	std::queue<FrameBuffer *> freeParams_;
++	std::queue<FrameBuffer *> freeStats_;
++
++	std::map<unsigned int, Vfe40FrameInfo> frameInfo_;
++
++	std::unique_ptr<ipa::qcom_vfe40::IPAProxyQcomVfe40> ipa_;
++};
++
++class QcomVfe40CameraConfiguration : public CameraConfiguration
++{
++public:
++	QcomVfe40CameraConfiguration(QcomVfe40CameraData *data)
++		: data_(data)
++	{
++	}
++
++	Status validate() override;
++
++private:
++	QcomVfe40CameraData *data_;
++};
++
++class PipelineHandlerQcomVfe40 : public PipelineHandler
++{
++public:
++	PipelineHandlerQcomVfe40(CameraManager *manager);
++
++	std::unique_ptr<CameraConfiguration>
++	generateConfiguration(Camera *camera,
++			      std::span<const StreamRole> roles) override;
++	int configure(Camera *camera, CameraConfiguration *config) override;
++	int exportFrameBuffers(Camera *camera, Stream *stream,
++			       std::vector<std::unique_ptr<FrameBuffer>> *buffers) override;
++	int start(Camera *camera, const ControlList *controls) override;
++	void stopDevice(Camera *camera) override;
++	int queueRequestDevice(Camera *camera, Request *request) override;
++	bool match(DeviceEnumerator *enumerator) override;
++
++	void imageBufferReady(FrameBuffer *buffer);
++	void paramsBufferReady(FrameBuffer *buffer);
++	void statsBufferReady(FrameBuffer *buffer);
++
++private:
++	QcomVfe40CameraData *cameraData(Camera *camera)
++	{
++		return static_cast<QcomVfe40CameraData *>(camera->_d());
++	}
++
++	int setupLinks(QcomVfe40CameraData *data);
++	void tryComplete(QcomVfe40CameraData *data, unsigned int seq);
++
++	std::shared_ptr<MediaDevice> media_;
++	QcomVfe40CameraData *activeCamera_ = nullptr;
++};
++
++int QcomVfe40CameraData::loadIPA()
++{
++	ipa_ = pipe()->createIPA<ipa::qcom_vfe40::IPAProxyQcomVfe40>(1, 1);
++	if (!ipa_) {
++		LOG(QcomVfe40, Error) << "Failed to create qcom-vfe40 IPA";
++		return -ENOENT;
++	}
++
++	ipa_->paramsComputed.connect(this, &QcomVfe40CameraData::paramsComputed);
++	ipa_->statsProcessed.connect(this, &QcomVfe40CameraData::statsProcessed);
++	ipa_->setSensorControls.connect(this, &QcomVfe40CameraData::setSensorControls);
++	ipa_->setLensControls.connect(this, &QcomVfe40CameraData::setLensControls);
++
++	std::string tuningFile = ipa_->configurationFile(sensor_->model() + ".yaml");
++	IPACameraSensorInfo sensorInfo{};
++	sensor_->sensorInfo(&sensorInfo);
++
++	ipa::qcom_vfe40::IPAConfigInfo cfgInfo{};
++	cfgInfo.sensorInfo = sensorInfo;
++	cfgInfo.sensorControls = sensor_->controls();
++	CameraLens *lens = sensor_->focusLens();
++	cfgInfo.hasLens = (lens != nullptr);
++	if (lens)
++		cfgInfo.lensControls = lens->controls();
++
++	int ret = ipa_->init({ tuningFile, sensor_->model() }, cfgInfo, &controlInfo_);
++	if (ret) {
++		LOG(QcomVfe40, Error) << "IPA init failed: " << ret;
++		return ret;
++	}
++
++	return 0;
++}
++
++void QcomVfe40CameraData::paramsComputed(unsigned int request,
++					 unsigned int bytesused)
++{
++	auto it = frameInfo_.find(request);
++	if (it == frameInfo_.end() || !it->second.paramBuffer)
++		return;
++
++	FrameBuffer *buf = it->second.paramBuffer;
++	buf->_d()->metadata().planes()[0].bytesused = bytesused;
++	params_->queueBuffer(buf);
++}
++
++void QcomVfe40CameraData::statsProcessed(unsigned int request,
++					 const ControlList &metadata)
++{
++	auto it = frameInfo_.find(request);
++	if (it == frameInfo_.end())
++		return;
++
++	if (it->second.request)
++		it->second.request->_d()->metadata().merge(metadata);
++	if (it->second.statBuffer) {
++		freeStats_.push(it->second.statBuffer);
++		it->second.statBuffer = nullptr;
++	}
++	it->second.statsDone = true;
++
++	if (it->second.request && it->second.imageDone && it->second.paramsDone) {
++		Request *req = it->second.request;
++		frameInfo_.erase(it);
++		pipe()->completeRequest(req);
++	}
++}
++
++void QcomVfe40CameraData::setSensorControls(const ControlList &sensorControls)
++{
++	ControlList ctrls = sensorControls;
++	sensor_->setControls(&ctrls);
++}
++
++void QcomVfe40CameraData::setLensControls(const ControlList &lensControls)
++{
++	CameraLens *lens = sensor_->focusLens();
++	if (!lens)
++		return;
++
++	if (lensControls.contains(V4L2_CID_FOCUS_ABSOLUTE))
++		lens->setFocusPosition(
++			lensControls.get(V4L2_CID_FOCUS_ABSOLUTE).get<int32_t>());
++}
++
++CameraConfiguration::Status QcomVfe40CameraConfiguration::validate()
++{
++	Status status = Valid;
++
++	if (config_.empty())
++		return Invalid;
++
++	if (config_.size() > 1) {
++		config_.resize(1);
++		status = Adjusted;
++	}
++
++	StreamConfiguration &cfg = config_[0];
++	Size maxSize = data_->sensor_->resolution();
++
++	if (cfg.pixelFormat != formats::NV12 && cfg.pixelFormat != formats::NV21) {
++		cfg.pixelFormat = formats::NV12;
++		status = Adjusted;
++	}
++
++	Size clamped = cfg.size.boundedTo(maxSize).expandedTo(kMinOutputSize);
++	clamped.width &= ~15U;
++	clamped.height &= ~1U;
++	if (clamped != cfg.size) {
++		cfg.size = clamped;
++		status = Adjusted;
++	}
++
++	cfg.bufferCount = kBufferCount;
++	cfg.stride = cfg.size.width;
++	cfg.frameSize = cfg.size.width * cfg.size.height * 3 / 2;
++	cfg.setStream(&data_->stream_);
++	return status;
++}
++
++PipelineHandlerQcomVfe40::PipelineHandlerQcomVfe40(CameraManager *manager)
++	: PipelineHandler(manager)
++{
++}
++
++std::unique_ptr<CameraConfiguration>
++PipelineHandlerQcomVfe40::generateConfiguration(Camera *camera,
++						std::span<const StreamRole> roles)
++{
++	QcomVfe40CameraData *data = cameraData(camera);
++	auto config = std::make_unique<QcomVfe40CameraConfiguration>(data);
++
++	if (roles.empty())
++		return config;
++
++	StreamFormats fmts({
++		{ formats::NV12, { SizeRange(kMinOutputSize, data->sensor_->resolution()) } },
++		{ formats::NV21, { SizeRange(kMinOutputSize, data->sensor_->resolution()) } },
++	});
++	StreamConfiguration cfg(fmts);
++	cfg.pixelFormat = formats::NV12;
++	Size defaultSize = data->sensor_->resolution();
++	if (roles[0] == StreamRole::Viewfinder ||
++	    roles[0] == StreamRole::VideoRecording)
++		defaultSize = Size(1280, 960).boundedTo(defaultSize);
++	cfg.size = defaultSize;
++	cfg.bufferCount = kBufferCount;
++	config->addConfiguration(cfg);
++	config->validate();
++	return config;
++}
++
++int PipelineHandlerQcomVfe40::setupLinks(QcomVfe40CameraData *data)
++{
++	MediaLink *l;
++
++	l = media_->link(data->csiphy_->entity(), 1, data->csid_->entity(), 0);
++	if (!l || l->setEnabled(true))
++		return -EINVAL;
++
++	l = media_->link(data->csid_->entity(), 1, data->ispif_->entity(), 0);
++	if (!l || l->setEnabled(true))
++		return -EINVAL;
++
++	l = media_->link(data->ispif_->entity(), 1, data->vfePix_->entity(), 0);
++	if (!l || l->setEnabled(true))
++		return -EINVAL;
++
++	l = media_->link(data->paramsEnt_, 0, data->vfePix_->entity(), 2);
++	if (!l || l->setEnabled(true))
++		return -EINVAL;
++
++	l = media_->link(data->vfePix_->entity(), 3, data->statsEnt_, 0);
++	if (!l || l->setEnabled(true))
++		return -EINVAL;
++
++	return 0;
++}
++
++int PipelineHandlerQcomVfe40::configure(Camera *camera,
++					CameraConfiguration *config)
++{
++	QcomVfe40CameraData *data = cameraData(camera);
++	const StreamConfiguration &cfg = config->at(0);
++	int ret;
++
++	media_->disableLinks();
++	ret = setupLinks(data);
++	if (ret) {
++		LOG(QcomVfe40, Error) << "Failed to enable media links";
++		return ret;
++	}
++
++	Size sensorSize = data->sensor_->resolution();
++	static constexpr std::array<unsigned int, 4> kBayerCodes = {
++		MEDIA_BUS_FMT_SGRBG10_1X10,
++		MEDIA_BUS_FMT_SRGGB10_1X10,
++		MEDIA_BUS_FMT_SBGGR10_1X10,
++		MEDIA_BUS_FMT_SGBRG10_1X10,
++	};
++	V4L2SubdeviceFormat sensorFmt = data->sensor_->getFormat(kBayerCodes,
++								 sensorSize);
++	ret = data->sensor_->setFormat(&sensorFmt);
++	if (ret)
++		return ret;
++
++	ret = data->csiphy_->setFormat(0, &sensorFmt);
++	if (ret)
++		return ret;
++	ret = data->csid_->setFormat(0, &sensorFmt);
++	if (ret)
++		return ret;
++	ret = data->ispif_->setFormat(0, &sensorFmt);
++	if (ret)
++		return ret;
++	ret = data->vfePix_->setFormat(0, &sensorFmt);
++	if (ret)
++		return ret;
++
++	Rectangle composeRect(0, 0, cfg.size.width, cfg.size.height);
++	ret = data->vfePix_->setSelection(0, V4L2_SEL_TGT_COMPOSE, &composeRect);
++	if (ret)
++		return ret;
++
++	Rectangle cropRect(0, 0, cfg.size.width, cfg.size.height);
++	ret = data->vfePix_->setSelection(1, V4L2_SEL_TGT_CROP, &cropRect);
++	if (ret)
++		return ret;
++
++	V4L2SubdeviceFormat pixSrcFmt{};
++	pixSrcFmt.code = MEDIA_BUS_FMT_YUYV8_1_5X8;
++	pixSrcFmt.size = cfg.size;
++	ret = data->vfePix_->setFormat(1, &pixSrcFmt);
++	if (ret)
++		return ret;
++
++	V4L2DeviceFormat vidFmt{};
++	vidFmt.fourcc = data->video_->toV4L2PixelFormat(cfg.pixelFormat);
++	vidFmt.size = cfg.size;
++	vidFmt.planesCount = 1;
++	ret = data->video_->setFormat(&vidFmt);
++	if (ret)
++		return ret;
++
++	V4L2DeviceFormat pFmt{};
++	pFmt.fourcc = V4L2PixelFormat(V4L2_META_FMT_QCOM_VFE40_PARAMS);
++	ret = data->params_->setFormat(&pFmt);
++	if (ret)
++		return ret;
++
++	V4L2DeviceFormat sFmt{};
++	sFmt.fourcc = V4L2PixelFormat(V4L2_META_FMT_QCOM_VFE40_STATS);
++	ret = data->stats_->setFormat(&sFmt);
++	if (ret)
++		return ret;
++
++	IPACameraSensorInfo sensorInfo{};
++	data->sensor_->sensorInfo(&sensorInfo);
++	ipa::qcom_vfe40::IPAConfigInfo cfgInfo{};
++	cfgInfo.sensorInfo = sensorInfo;
++	cfgInfo.sensorControls = data->sensor_->controls();
++	CameraLens *lens = data->sensor_->focusLens();
++	cfgInfo.hasLens = (lens != nullptr);
++	if (lens)
++		cfgInfo.lensControls = lens->controls();
++
++	return data->ipa_->configure(cfgInfo, &data->controlInfo_);
++}
++
++int PipelineHandlerQcomVfe40::exportFrameBuffers(
++	Camera *camera, Stream *stream,
++	std::vector<std::unique_ptr<FrameBuffer>> *buffers)
++{
++	QcomVfe40CameraData *data = cameraData(camera);
++	return data->video_->exportBuffers(stream->configuration().bufferCount,
++					   buffers);
++}
++
++int PipelineHandlerQcomVfe40::start(Camera *camera,
++				    [[maybe_unused]] const ControlList *controls)
++{
++	QcomVfe40CameraData *data = cameraData(camera);
++	int ret;
++
++	activeCamera_ = data;
++	data->frameInfo_.clear();
++
++	ret = data->video_->importBuffers(kBufferCount);
++	if (ret < 0)
++		return ret;
++
++	ret = data->params_->allocateBuffers(kBufferCount, &data->paramBuffers_);
++	if (ret < 0)
++		goto err_video;
++
++	ret = data->stats_->allocateBuffers(kBufferCount, &data->statBuffers_);
++	if (ret < 0)
++		goto err_params;
++
++	{
++		std::vector<IPABuffer> ipaBufs;
++		unsigned int id = 1;
++		for (const auto &buf : data->paramBuffers_) {
++			buf->setCookie(id);
++			auto p = buf->planes();
++			ipaBufs.emplace_back(id++, std::vector<FrameBuffer::Plane>(p.begin(), p.end()));
++			data->freeParams_.push(buf.get());
++		}
++		data->ipa_->mapBuffers(ipaBufs, false);
++
++		ipaBufs.clear();
++		for (const auto &buf : data->statBuffers_) {
++			buf->setCookie(id);
++			auto p = buf->planes();
++			ipaBufs.emplace_back(id++, std::vector<FrameBuffer::Plane>(p.begin(), p.end()));
++			data->freeStats_.push(buf.get());
++		}
++		data->ipa_->mapBuffers(ipaBufs, true);
++	}
++
++	ret = data->ipa_->start();
++	if (ret)
++		goto err_stats;
++
++	ret = data->stats_->streamOn();
++	if (ret)
++		goto err_ipa;
++
++	ret = data->params_->streamOn();
++	if (ret)
++		goto err_stats_on;
++
++	ret = data->video_->streamOn();
++	if (ret)
++		goto err_params_on;
++
++	return 0;
++
++err_params_on:
++	data->params_->streamOff();
++err_stats_on:
++	data->stats_->streamOff();
++err_ipa:
++	data->ipa_->stop();
++err_stats:
++	data->stats_->releaseBuffers();
++	data->statBuffers_.clear();
++	while (!data->freeStats_.empty())
++		data->freeStats_.pop();
++err_params:
++	data->params_->releaseBuffers();
++	data->paramBuffers_.clear();
++	while (!data->freeParams_.empty())
++		data->freeParams_.pop();
++err_video:
++	data->video_->releaseBuffers();
++	activeCamera_ = nullptr;
++	return ret;
++}
++
++void PipelineHandlerQcomVfe40::stopDevice(Camera *camera)
++{
++	QcomVfe40CameraData *data = cameraData(camera);
++
++	/* Block late async callbacks from touching frameInfo_ during teardown. */
++	activeCamera_ = nullptr;
++
++	data->video_->streamOff();
++	data->params_->streamOff();
++	data->stats_->streamOff();
++	data->ipa_->stop();
++
++	std::vector<Request *> pending;
++	for (auto &[seq, info] : data->frameInfo_) {
++		if (info.request)
++			pending.push_back(info.request);
++	}
++	data->frameInfo_.clear();
++	for (Request *req : pending)
++		cancelRequest(req);
++
++	std::vector<IPABuffer> ids;
++	for (const auto &buf : data->paramBuffers_)
++		ids.emplace_back(buf->cookie(), std::vector<FrameBuffer::Plane>{});
++	for (const auto &buf : data->statBuffers_)
++		ids.emplace_back(buf->cookie(), std::vector<FrameBuffer::Plane>{});
++	data->ipa_->unmapBuffers(ids);
++
++	data->video_->releaseBuffers();
++	data->params_->releaseBuffers();
++	data->stats_->releaseBuffers();
++	data->paramBuffers_.clear();
++	data->statBuffers_.clear();
++	while (!data->freeParams_.empty())
++		data->freeParams_.pop();
++	while (!data->freeStats_.empty())
++		data->freeStats_.pop();
++}
++
++int PipelineHandlerQcomVfe40::queueRequestDevice(Camera *camera,
++						 Request *request)
++{
++	QcomVfe40CameraData *data = cameraData(camera);
++	FrameBuffer *imgBuf = request->findBuffer(&data->stream_);
++	if (!imgBuf)
++		return -ENOENT;
++
++	Vfe40FrameInfo info{};
++	info.request = request;
++
++	if (!data->freeParams_.empty()) {
++		info.paramBuffer = data->freeParams_.front();
++		data->freeParams_.pop();
++	} else {
++		info.paramsDone = true;
++	}
++
++	if (!data->freeStats_.empty()) {
++		info.statBuffer = data->freeStats_.front();
++		data->freeStats_.pop();
++		data->stats_->queueBuffer(info.statBuffer);
++	} else {
++		info.statsDone = true;
++	}
++
++	unsigned int seq = request->sequence();
++	data->frameInfo_[seq] = info;
++
++	data->ipa_->queueRequest(seq, request->controls());
++	if (info.paramBuffer)
++		data->ipa_->fillParams(seq, info.paramBuffer->cookie());
++
++	return data->video_->queueBuffer(imgBuf);
++}
++
++void PipelineHandlerQcomVfe40::tryComplete(QcomVfe40CameraData *data,
++					   unsigned int seq)
++{
++	auto it = data->frameInfo_.find(seq);
++	if (it == data->frameInfo_.end())
++		return;
++
++	if (it->second.request && it->second.imageDone &&
++	    it->second.paramsDone && it->second.statsDone) {
++		Request *req = it->second.request;
++		data->frameInfo_.erase(it);
++		completeRequest(req);
++	}
++}
++
++void PipelineHandlerQcomVfe40::imageBufferReady(FrameBuffer *buffer)
++{
++	QcomVfe40CameraData *data = activeCamera_;
++	if (!data)
++		return;
++
++	Request *req = buffer->request();
++	req->_d()->metadata().set(controls::SensorTimestamp,
++				  static_cast<int64_t>(buffer->metadata().timestamp));
++	completeBuffer(req, buffer);
++
++	auto it = data->frameInfo_.find(req->sequence());
++	if (it != data->frameInfo_.end()) {
++		it->second.imageDone = true;
++		tryComplete(data, req->sequence());
++	} else {
++		completeRequest(req);
++	}
++}
++
++void PipelineHandlerQcomVfe40::paramsBufferReady(FrameBuffer *buffer)
++{
++	QcomVfe40CameraData *data = activeCamera_;
++	if (!data)
++		return;
++
++	for (auto &[seq, info] : data->frameInfo_) {
++		if (info.paramBuffer == buffer) {
++			info.paramsDone = true;
++			info.paramBuffer = nullptr;
++			data->freeParams_.push(buffer);
++			tryComplete(data, seq);
++			return;
++		}
++	}
++	data->freeParams_.push(buffer);
++}
++
++void PipelineHandlerQcomVfe40::statsBufferReady(FrameBuffer *buffer)
++{
++	QcomVfe40CameraData *data = activeCamera_;
++	if (!data)
++		return;
++
++	for (auto &[seq, info] : data->frameInfo_) {
++		if (info.statBuffer == buffer) {
++			/* Keep statBuffer owned by frameInfo_ until statsProcessed() returns. */
++			data->ipa_->processStats(seq, buffer->cookie(), {});
++			return;
++		}
++	}
++	data->freeStats_.push(buffer);
++}
++
++bool PipelineHandlerQcomVfe40::match(DeviceEnumerator *enumerator)
++{
++	DeviceMatch dm("qcom-camss");
++	dm.add("msm_vfe0_pix");
++	dm.add("msm_vfe0_params");
++	dm.add("msm_vfe0_stats");
++
++	media_ = acquireMediaDevice(enumerator, dm);
++	if (!media_)
++		return false;
++
++	unsigned int registered = 0;
++
++	for (unsigned int vfeId = 0; vfeId < 2; vfeId++) {
++		std::string prefix = "msm_vfe" + std::to_string(vfeId);
++		MediaEntity *pixEnt = media_->getEntityByName(prefix + "_pix");
++		MediaEntity *vidEnt = media_->getEntityByName(prefix + "_video3");
++		MediaEntity *prmEnt = media_->getEntityByName(prefix + "_params");
++		MediaEntity *stsEnt = media_->getEntityByName(prefix + "_stats");
++		MediaEntity *ispifEnt = media_->getEntityByName("msm_ispif" + std::to_string(vfeId));
++		MediaEntity *csidEnt = media_->getEntityByName("msm_csid" + std::to_string(vfeId));
++		MediaEntity *csiphyEnt = media_->getEntityByName("msm_csiphy" + std::to_string(vfeId));
++
++		if (!pixEnt || !vidEnt || !prmEnt || !stsEnt ||
++		    !ispifEnt || !csidEnt || !csiphyEnt)
++			continue;
++
++		/* Find sensor attached to csiphy pad 0. */
++		const MediaPad *csiphySink = csiphyEnt->getPadByIndex(0);
++		if (!csiphySink || csiphySink->links().empty())
++			continue;
++		MediaEntity *sensorEnt = csiphySink->links()[0]->source()->entity();
++		if (sensorEnt->function() != MEDIA_ENT_F_CAM_SENSOR)
++			continue;
++
++		auto data = std::make_unique<QcomVfe40CameraData>(this, vfeId);
++
++		data->sensor_ = CameraSensorFactoryBase::create(sensorEnt);
++		if (!data->sensor_)
++			continue;
++
++		data->csiphy_ = std::make_unique<V4L2Subdevice>(csiphyEnt);
++		data->csid_ = std::make_unique<V4L2Subdevice>(csidEnt);
++		data->ispif_ = std::make_unique<V4L2Subdevice>(ispifEnt);
++		data->vfePix_ = std::make_unique<V4L2Subdevice>(pixEnt);
++		data->video_ = std::make_unique<V4L2VideoDevice>(vidEnt);
++		data->params_ = std::make_unique<V4L2VideoDevice>(prmEnt);
++		data->stats_ = std::make_unique<V4L2VideoDevice>(stsEnt);
++		data->paramsEnt_ = prmEnt;
++		data->statsEnt_ = stsEnt;
++
++		if (data->csiphy_->open() || data->csid_->open() ||
++		    data->ispif_->open() || data->vfePix_->open() ||
++		    data->video_->open() || data->params_->open() ||
++		    data->stats_->open()) {
++			LOG(QcomVfe40, Error) << "Failed opening VFE" << vfeId << " devices";
++			continue;
++		}
++
++		data->video_->bufferReady.connect(this, &PipelineHandlerQcomVfe40::imageBufferReady);
++		data->params_->bufferReady.connect(this, &PipelineHandlerQcomVfe40::paramsBufferReady);
++		data->stats_->bufferReady.connect(this, &PipelineHandlerQcomVfe40::statsBufferReady);
++
++		if (data->loadIPA())
++			continue;
++
++		data->properties_ = data->sensor_->properties();
++		std::string camId = data->sensor_->id();
++		std::set<Stream *> streams{ &data->stream_ };
++		std::shared_ptr<Camera> camera = Camera::create(std::move(data),
++								camId, streams);
++		registerCamera(std::move(camera));
++		registered++;
++	}
++
++	return registered > 0;
++}
++
++REGISTER_PIPELINE_HANDLER(PipelineHandlerQcomVfe40, "qcom-vfe40")
++
++} /* namespace libcamera */
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -1916,6 +1916,11 @@
+ 					const SimplePipelineInfo &info,
+ 					DeviceEnumerator *enumerator)
+ {
++	/* Yield to the dedicated qcom-vfe40 pipeline when VFE40 metadata nodes exist. */
++	if (std::string_view(info.driver) == "qcom-camss" &&
++	    media->getEntityByName("msm_vfe0_params"))
++		return false;
++
+ 	struct {
+ 		std::shared_ptr<MediaDevice> dev;
+ 		unsigned int streams;
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -571,6 +571,38 @@
+ 			},
+ 			.sensorDelays = { },
+ 		} },
++		{ "s5k4h5yc", {
++			.unitCellSize = { 1400, 1400 },
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++				{ controls::draft::TestPatternModeColorBars, 2 },
++				{ controls::draft::TestPatternModeColorBarsFadeToGray, 3 },
++				{ controls::draft::TestPatternModePn9, 4 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
++		{ "s5k5e3yx", {
++			.unitCellSize = { 1120, 1120 },
++			.testPatternModes = {
++				{ controls::draft::TestPatternModeOff, 0 },
++				{ controls::draft::TestPatternModeSolidColor, 1 },
++				{ controls::draft::TestPatternModeColorBars, 2 },
++				{ controls::draft::TestPatternModeColorBarsFadeToGray, 3 },
++				{ controls::draft::TestPatternModePn9, 4 },
++			},
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
++		} },
+ 		{ "vd55g1", {
+ 			.unitCellSize = { 2160, 2160 },
+ 			.testPatternModes = {
